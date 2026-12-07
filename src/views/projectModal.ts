@@ -273,19 +273,8 @@ export class ModalManager {
         text: "删除项目",
         attrs: { type: "button" },
       });
-      delBtn.addEventListener("click", async () => {
-        const nextCfg = structuredCloneSafe(store.config);
-        nextCfg.projects = nextCfg.projects.filter((p) => p.id !== initial.id);
-        for (const g of nextCfg.groups) {
-          g.projectIds = g.projectIds.filter((id) => id !== initial.id);
-        }
-        try {
-          await store.saveConfig(nextCfg);
-          this.close();
-          showToast({ kind: "info", title: "已删除项目", message: initial.name }, 2400);
-        } catch (err) {
-          showToast({ kind: "error", title: "删除失败", message: String(err) });
-        }
+      delBtn.addEventListener("click", () => {
+        this.openDeleteProjectConfirm(initial);
       });
       footerLeft.appendChild(delBtn);
     }
@@ -854,6 +843,111 @@ export class ModalManager {
         showToast({ kind: "error", title: "保存设置失败", message: String(err) });
       }
     });
+
+    shell.append(header, body, footer);
+    this.dialog.replaceChildren(shell);
+    this.dialog.showModal();
+  }
+
+  openDeleteProjectConfirm(project: ProjectConfig): void {
+    const state = store.getState(project.id);
+    const isRunning = state.status === "running" || state.status === "starting";
+
+    const shell = createEl("div", { className: "modal-shell" });
+
+    const header = createEl("div", { className: "modal-header" });
+    header.appendChild(
+      createEl("h2", { className: "modal-title", text: `从列表删除「${project.name}」` })
+    );
+    const closeBtn = createEl("button", {
+      className: "btn btn-ghost btn-icon",
+      text: "✕",
+      attrs: { type: "button", title: "关闭" },
+    });
+    closeBtn.addEventListener("click", () => this.close());
+    header.appendChild(closeBtn);
+
+    const body = createEl("div", { className: "modal-body" });
+    body.appendChild(
+      createEl("p", {
+        className: "confirm-desc",
+        text: `确定要将项目「${project.name}」从 DevDeck 工作台列表中移除吗？`,
+      })
+    );
+
+    const safeCallout = createEl("div", { className: "delete-safe-notice" });
+    safeCallout.appendChild(
+      createEl("div", {
+        className: "delete-safe-title",
+        text: "仅删除列表记录，不会删除本地实际文件",
+      })
+    );
+    safeCallout.appendChild(
+      createEl("div", {
+        className: "delete-safe-path",
+        text: `以下目录及代码文件将完整保留：${project.cwd}`,
+      })
+    );
+    body.appendChild(safeCallout);
+
+    if (isRunning) {
+      body.appendChild(
+        createEl("div", {
+          className: "delete-warn-notice",
+          text: "提示：该项目当前正在运行，移除前将自动优雅停止服务并释放对应端口。",
+        })
+      );
+    }
+
+    const footer = createEl("div", { className: "modal-footer" });
+    footer.appendChild(createEl("div"));
+
+    const footerRight = createEl("div", { className: "modal-footer-right" });
+    const cancelBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "取消",
+      attrs: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+
+    const confirmBtn = createEl("button", {
+      className: "btn btn-danger",
+      text: "确认仅从列表删除",
+      attrs: { type: "button" },
+    });
+    confirmBtn.addEventListener("click", async () => {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = isRunning ? "正在停止并移除..." : "正在移除...";
+      try {
+        if (isRunning) {
+          await api.stopProject(project.id).catch(() => {});
+        }
+        await api.killTerminal(project.id).catch(() => {});
+
+        const nextCfg = structuredCloneSafe(store.config);
+        nextCfg.projects = nextCfg.projects.filter((p) => p.id !== project.id);
+        for (const g of nextCfg.groups) {
+          g.projectIds = g.projectIds.filter((id) => id !== project.id);
+        }
+        await store.saveConfig(nextCfg);
+        this.close();
+        showToast(
+          {
+            kind: "info",
+            title: "已从列表删除项目",
+            message: `${project.name}（本地实际文件未受影响）`,
+          },
+          2800
+        );
+      } catch (err) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = "确认仅从列表删除";
+        showToast({ kind: "error", title: "删除失败", message: String(err) });
+      }
+    });
+
+    footerRight.append(cancelBtn, confirmBtn);
+    footer.appendChild(footerRight);
 
     shell.append(header, body, footer);
     this.dialog.replaceChildren(shell);
