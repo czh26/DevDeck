@@ -10,6 +10,10 @@
 
 在一个窗口内统一管理多项目前后端服务启停、实时彩色日志、内置管理员终端、端口监控查杀与 Git 变更图谱；关闭窗口退居系统托盘后自动释放 WebView2，后台常驻内存稳定控制在 **< 10MB**。
 
+<p align="center">
+  <img src="./docs/screenshot.jpg" alt="DevDeck 主界面预览" width="100%" />
+</p>
+
 ---
 
 ## 为什么选择 DevDeck？
