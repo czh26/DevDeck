@@ -1,5 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ILink } from "@xterm/xterm";
 import {
   api,
   type GitSummary,
@@ -9,6 +9,7 @@ import {
 } from "../api/tauri";
 import { store } from "../store";
 import { byId, copyToClipboard, createEl, showToast } from "../utils/dom";
+import { findHttpUrls, normalizeExternalUrl } from "../utils/url";
 
 const XTERM_THEME = {
   background: "#080b14",
@@ -73,6 +74,9 @@ export class TerminalView {
   private branchRefreshTimerId: number | null = null;
   private lastKnownBranchKey = "";
   private syncQueued = false;
+  private ctrlPressed = false;
+  private hoveredLink: ILink | null = null;
+  private cleanupModifierListeners: (() => void) | null = null;
 
   constructor(callbacks: TerminalViewCallbacks = {}) {
     this.callbacks = callbacks;
@@ -148,6 +152,53 @@ export class TerminalView {
         void this.pasteClipboardIntoTerminal();
       }
     });
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Control" || ev.key === "Meta" || ev.ctrlKey || ev.metaKey) {
+        this.setCtrlPressed(true);
+      }
+    };
+    const onKeyUp = (ev: KeyboardEvent) => {
+      if (!ev.ctrlKey && !ev.metaKey) {
+        this.setCtrlPressed(false);
+      }
+    };
+    const onBlur = () => {
+      this.setCtrlPressed(false);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        this.setCtrlPressed(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    this.cleanupModifierListeners = () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }
+
+  private setCtrlPressed(pressed: boolean): void {
+    if (this.ctrlPressed === pressed) return;
+    this.ctrlPressed = pressed;
+    if (this.hoveredLink?.decorations) {
+      this.hoveredLink.decorations.pointerCursor = pressed;
+    }
+  }
+
+  private async openTerminalUrl(rawUrl: string): Promise<void> {
+    const url = normalizeExternalUrl(rawUrl);
+    if (!url) return;
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      showToast({ kind: "error", title: "打开浏览器失败", message: String(err) });
+    }
   }
 
   private ensureXtermInitialized(): Terminal {
@@ -165,11 +216,27 @@ export class TerminalView {
       scrollback: 5000,
       allowProposedApi: false,
       theme: XTERM_THEME,
+      linkHandler: {
+        activate: (event, text) => {
+          if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
+            return;
+          }
+          event.preventDefault();
+          void this.openTerminalUrl(text);
+        },
+      },
     });
 
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(this.xtermHostEl);
+
+    // Ctrl + Left Click on plain/ANSI-colored HTTP(S) URLs inside xterm buffer
+    term.registerLinkProvider({
+      provideLinks: (bufferLineNumber, callback) => {
+        callback(this.detectTerminalLinks(term, bufferLineNumber));
+      },
+    });
 
     // Register OSC 633 shell-integration handler emitted by PowerShell prompt:
     // `\x1b]633;DevDeckGit=<branch>|<dirty>|<cwd>\x07`
@@ -306,7 +373,7 @@ export class TerminalView {
     if (!project) return;
 
     this.statusbarCmdEl.textContent =
-      "管理员交互终端 · Ctrl+C 复制选中/中断命令 · Ctrl+V 粘贴 · 右键快速复制粘贴";
+      "管理员交互终端 · Ctrl+左键打开链接 · Ctrl+C 复制选中/中断命令 · Ctrl+V 粘贴 · 右键快速复制粘贴";
     this.cwdEl.textContent = project.cwd;
     this.cwdEl.title = project.cwd;
     this.lastKnownBranchKey = "";
@@ -572,7 +639,114 @@ export class TerminalView {
       : `当前分支 ${branch}（工作区干净）`;
   }
 
+  private detectTerminalLinks(term: Terminal, bufferLineNumber: number): ILink[] | undefined {
+    const buffer = term.buffer.active;
+    const clickedRow = bufferLineNumber - 1;
+    if (!buffer.getLine(clickedRow)) return undefined;
+
+    // Expand across soft-wrapped rows belonging to the same logical line
+    let startRow = clickedRow;
+    while (startRow > 0 && clickedRow - startRow < 16) {
+      const cur = buffer.getLine(startRow);
+      if (!cur || !cur.isWrapped) break;
+      startRow--;
+    }
+
+    let endRow = clickedRow;
+    while (endRow + 1 < buffer.length && endRow - startRow < 32) {
+      const next = buffer.getLine(endRow + 1);
+      if (!next || !next.isWrapped) break;
+      endRow++;
+    }
+
+    let logicalText = "";
+    const charStartPos: Array<{ x: number; y: number }> = [];
+    const charEndPos: Array<{ x: number; y: number }> = [];
+    const cellBuf = buffer.getNullCell();
+
+    for (let row = startRow; row <= endRow; row++) {
+      const line = buffer.getLine(row);
+      if (!line) continue;
+
+      let lastNonEmptyCol = line.length - 1;
+      while (lastNonEmptyCol >= 0) {
+        const cell = line.getCell(lastNonEmptyCol, cellBuf);
+        if (cell && cell.getWidth() !== 0 && cell.getChars() !== "") {
+          break;
+        }
+        lastNonEmptyCol--;
+      }
+
+      for (let col = 0; col <= lastNonEmptyCol; col++) {
+        const cell = line.getCell(col, cellBuf);
+        if (!cell) continue;
+        const width = cell.getWidth();
+        if (width === 0) continue; // Second half of a wide (CJK/emoji) cell
+        const chars = cell.getChars() || " ";
+        const startPos = { x: col + 1, y: row + 1 };
+        const endPos = { x: col + width, y: row + 1 };
+        for (let k = 0; k < chars.length; k++) {
+          charStartPos.push(startPos);
+          charEndPos.push(endPos);
+        }
+        logicalText += chars;
+      }
+    }
+
+    const matches = findHttpUrls(logicalText);
+    if (matches.length === 0) return undefined;
+
+    const links: ILink[] = [];
+    for (const m of matches) {
+      const start = charStartPos[m.start];
+      const end = charEndPos[m.end - 1];
+      if (!start || !end) continue;
+      if (bufferLineNumber < start.y || bufferLineNumber > end.y) continue;
+
+      const link: ILink = {
+        range: { start, end },
+        text: m.url,
+        decorations: {
+          underline: true,
+          pointerCursor: this.ctrlPressed,
+        },
+        activate: (event, text) => {
+          if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
+            return;
+          }
+          event.preventDefault();
+          void this.openTerminalUrl(text);
+        },
+        hover: (event) => {
+          this.hoveredLink = link;
+          const ctrl = event.ctrlKey || event.metaKey;
+          this.ctrlPressed = ctrl;
+          if (link.decorations) {
+            link.decorations.underline = true;
+            link.decorations.pointerCursor = ctrl;
+          }
+        },
+        leave: () => {
+          if (this.hoveredLink === link) {
+            this.hoveredLink = null;
+          }
+        },
+        dispose: () => {
+          if (this.hoveredLink === link) {
+            this.hoveredLink = null;
+          }
+        },
+      };
+      links.push(link);
+    }
+
+    return links.length > 0 ? links : undefined;
+  }
+
   dispose(): void {
+    this.cleanupModifierListeners?.();
+    this.cleanupModifierListeners = null;
+    this.hoveredLink = null;
     this.resizeObserver?.disconnect();
     this.term?.dispose();
   }
