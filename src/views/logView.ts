@@ -8,6 +8,7 @@ import {
 } from "../api/tauri";
 import { store } from "../store";
 import { renderAnsiToFragment, stripAnsiText } from "../utils/ansi";
+import { normalizeExternalUrl } from "../utils/url";
 import {
   byId,
   copyToClipboard,
@@ -85,6 +86,8 @@ export class LogView {
   private dismissedReadyKeys = new Map<string, string>();
   private qrOpen = false;
   private rawLinesMeta: Array<{ seq: number; level: string; text: string }> = [];
+  private ctrlPressed = false;
+  private linkMouseDown: { x: number; y: number; linkEl: HTMLElement } | null = null;
 
   private headerDirtyRaf = false;
 
@@ -190,11 +193,7 @@ export class LogView {
       if (!p) return;
       const url = store.getState(p.id).accessUrl;
       if (!url) return;
-      try {
-        await api.openExternalUrl(url);
-      } catch (err) {
-        showToast({ kind: "error", title: "打开浏览器失败", message: String(err) });
-      }
+      await this.openUrlInBrowser(url);
     });
 
     this.copyUrlBtn.addEventListener("click", async () => {
@@ -244,6 +243,73 @@ export class LogView {
       }
     });
 
+    // Ctrl + Left Click on detected URLs in live logs to open in system default browser
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Control" || ev.key === "Meta" || ev.ctrlKey || ev.metaKey) {
+        this.setCtrlPressed(true);
+      }
+    });
+    window.addEventListener("keyup", (ev) => {
+      if (!ev.ctrlKey && !ev.metaKey) {
+        this.setCtrlPressed(false);
+      }
+    });
+    window.addEventListener("blur", () => {
+      this.setCtrlPressed(false);
+      this.linkMouseDown = null;
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this.setCtrlPressed(false);
+        this.linkMouseDown = null;
+      }
+    });
+
+    this.viewportEl.addEventListener(
+      "mousemove",
+      (ev) => {
+        this.setCtrlPressed(ev.ctrlKey || ev.metaKey);
+      },
+      { passive: true }
+    );
+
+    this.viewportEl.addEventListener("mousedown", (ev) => {
+      if (ev.button === 0 && (ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        const linkEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".log-link[data-url]");
+        if (linkEl) {
+          this.linkMouseDown = { x: ev.clientX, y: ev.clientY, linkEl };
+          return;
+        }
+      }
+      this.linkMouseDown = null;
+    });
+
+    this.viewportEl.addEventListener("click", (ev) => {
+      const down = this.linkMouseDown;
+      this.linkMouseDown = null;
+
+      if (ev.button !== 0 || !(ev.ctrlKey || ev.metaKey) || ev.altKey) {
+        return;
+      }
+
+      const linkEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".log-link[data-url]");
+      if (!linkEl) return;
+
+      if (down) {
+        const dist = Math.hypot(ev.clientX - down.x, ev.clientY - down.y);
+        if (down.linkEl !== linkEl || dist > 6) return;
+      } else if (window.getSelection()?.toString()) {
+        return;
+      }
+
+      const url = linkEl.dataset.url;
+      if (!url) return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+      void this.openUrlInBrowser(url);
+    });
+
     // 0ms pure CSS error-only filter toggle
     this.errorOnlyBtn.addEventListener("click", () => {
       this.flushPendingHistorySync();
@@ -274,6 +340,22 @@ export class LogView {
         this.applySearchHighlights();
       }, 120);
     });
+  }
+
+  private setCtrlPressed(pressed: boolean): void {
+    if (this.ctrlPressed === pressed) return;
+    this.ctrlPressed = pressed;
+    this.viewportEl.classList.toggle("is-ctrl-pressed", pressed);
+  }
+
+  private async openUrlInBrowser(rawUrl: string): Promise<void> {
+    const url = normalizeExternalUrl(rawUrl);
+    if (!url) return;
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      showToast({ kind: "error", title: "打开浏览器失败", message: String(err) });
+    }
   }
 
   closeQrPopover(): void {

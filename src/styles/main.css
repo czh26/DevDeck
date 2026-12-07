@@ -1192,6 +1192,28 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   min-width: 0;
 }
 
+.log-link {
+  border-radius: 3px;
+  transition: background-color 0.1s ease, filter 0.1s ease;
+}
+
+.log-link:hover {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: rgba(103, 216, 255, 0.62);
+  text-underline-offset: 3px;
+}
+
+.log-viewport.is-ctrl-pressed .log-link:hover {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: solid;
+  text-decoration-color: var(--accent-cyan);
+  text-underline-offset: 2px;
+  background-color: rgba(103, 216, 255, 0.16);
+  filter: brightness(1.16);
+}
+
 /* Chromium Native CSS Custom Highlight API for non-destructive search */
 ::highlight(devdeck-search) {
   background-color: rgba(251, 191, 36, 0.44);
@@ -2814,7 +2836,8 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   .group-caret,
   .input,
   .select,
-  .textarea {
+  .textarea,
+  .log-link {
     transition: none;
   }
   .btn:hover:not(:disabled) {

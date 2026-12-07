@@ -2,9 +2,13 @@
  * Zero-XSS ANSI SGR parser for live terminal logs:
  * - Supports 16-color, 256-color (38;5;n / 48;5;n), TrueColor RGB (38;2;r;g;b / 48;2;r;g;b),
  *   bold, dim, italic, underline, strikethrough.
- * - Strips non-color terminal control sequences (\x1b[2K, \x1b[1G, \x1b[?25l, OSC hyperlinks, etc.).
+ * - Supports OSC 8 hyperlinks and HTTP/HTTPS URL linkification across ANSI SGR boundaries
+ *   (e.g. Vite's bolded port inside a colored URL).
+ * - Strips non-color terminal control sequences (\x1b[2K, \x1b[1G, \x1b[?25l, etc.).
  * - Renders directly via DOM TextNodes and <span> elements (never uses innerHTML -> 100% XSS immune).
  */
+
+import { findHttpUrls, normalizeExternalUrl } from "./url";
 
 const ANSI_16_PALETTE: readonly string[] = [
   "var(--ansi-0)",  // 0 black (readable on smoked glass dark bg)
@@ -134,7 +138,107 @@ function applySgrParams(st: SgrStyle, rawParams: string): void {
 }
 
 // Matches CSI sequences (\x1b[...<final>), OSC sequences (\x1b]...BEL or ST), or 2-byte ESC codes
-const ESC_TOKEN_RE = /\x1b(?:\[([0-?]*[ -/]*)(@|~|[A-Za-z])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+const ESC_TOKEN_RE = /\x1b(?:\[([0-?]*[ -/]*)(@|~|[A-Za-z])|\]([^\x07\x1b]*)(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+
+interface StyledRun {
+  text: string;
+  style: SgrStyle;
+  oscUrl: string | null;
+  start: number;
+  end: number;
+}
+
+interface LinkSpan {
+  start: number;
+  end: number;
+  raw: string;
+  url: string;
+}
+
+function cloneStyle(st: SgrStyle): SgrStyle {
+  return {
+    fg: st.fg,
+    bg: st.bg,
+    bold: st.bold,
+    dim: st.dim,
+    italic: st.italic,
+    underline: st.underline,
+    strike: st.strike,
+  };
+}
+
+function parseOsc8Url(oscBody: string): string | null {
+  if (!oscBody.startsWith("8;")) return null;
+  const secondSep = oscBody.indexOf(";", 2);
+  if (secondSep < 0) return null;
+  const rawHref = oscBody.slice(secondSep + 1);
+  return rawHref ? normalizeExternalUrl(rawHref) : null;
+}
+
+function createLogLinkElement(url: string, rawText: string): HTMLSpanElement {
+  const el = document.createElement("span");
+  el.className = "log-link";
+  el.dataset.url = url;
+  const normalizedRaw = rawText.trim().replace(/^https?:\/\//i, (m) => m.toLowerCase());
+  const sameDisplay = normalizedRaw === url || `${normalizedRaw}/` === url;
+  el.title = sameDisplay
+    ? `Ctrl + 左键在默认浏览器中打开\n${url}`
+    : `Ctrl + 左键在默认浏览器中打开\n实际访问：${url}`;
+  return el;
+}
+
+function collectLinkSpans(runs: StyledRun[], plainText: string): LinkSpan[] {
+  const spans: LinkSpan[] = [];
+
+  // 1. Collect explicit OSC 8 hyperlink spans first
+  let activeOscUrl: string | null = null;
+  let activeOscStart = 0;
+  let activeOscEnd = 0;
+  const flushOsc = () => {
+    if (activeOscUrl && activeOscEnd > activeOscStart) {
+      spans.push({
+        start: activeOscStart,
+        end: activeOscEnd,
+        raw: plainText.slice(activeOscStart, activeOscEnd),
+        url: activeOscUrl,
+      });
+    }
+    activeOscUrl = null;
+  };
+
+  for (const run of runs) {
+    if (run.oscUrl) {
+      if (activeOscUrl === run.oscUrl && run.start === activeOscEnd) {
+        activeOscEnd = run.end;
+      } else {
+        flushOsc();
+        activeOscUrl = run.oscUrl;
+        activeOscStart = run.start;
+        activeOscEnd = run.end;
+      }
+    } else {
+      flushOsc();
+    }
+  }
+  flushOsc();
+
+  // 2. Detect HTTP/HTTPS URLs on plain text (crossing ANSI SGR boundaries cleanly)
+  const detected = findHttpUrls(plainText);
+  if (detected.length > 0) {
+    if (spans.length === 0) {
+      return detected;
+    }
+    for (const m of detected) {
+      const overlapsOsc = spans.some((s) => m.start < s.end && m.end > s.start);
+      if (!overlapsOsc) {
+        spans.push(m);
+      }
+    }
+    spans.sort((a, b) => a.start - b.start);
+  }
+
+  return spans;
+}
 
 /**
  * Strip all ANSI / terminal escape codes to produce clean plain text (e.g., for clipboard export).
@@ -145,47 +249,172 @@ export function stripAnsiText(raw: string): string {
 }
 
 /**
- * Render an ANSI string into a safe DOM DocumentFragment (zero innerHTML, XSS-safe).
+ * Render an ANSI string into a safe DOM DocumentFragment (zero innerHTML, XSS-safe),
+ * wrapping detected HTTP/HTTPS URLs and OSC 8 hyperlinks in `.log-link` elements while
+ * preserving nested ANSI styling.
  */
 export function renderAnsiToFragment(raw: string): DocumentFragment {
   const frag = document.createDocumentFragment();
+  const hasEsc = raw.includes("\x1b");
+  const maybeLink = raw.includes("://");
 
-  if (!raw.includes("\x1b")) {
-    frag.appendChild(document.createTextNode(raw));
+  if (!hasEsc) {
+    if (!maybeLink) {
+      frag.appendChild(document.createTextNode(raw));
+      return frag;
+    }
+    const urls = findHttpUrls(raw);
+    if (urls.length === 0) {
+      frag.appendChild(document.createTextNode(raw));
+      return frag;
+    }
+    let cursor = 0;
+    for (const u of urls) {
+      if (u.start > cursor) {
+        frag.appendChild(document.createTextNode(raw.slice(cursor, u.start)));
+      }
+      const linkEl = createLogLinkElement(u.url, u.raw);
+      linkEl.textContent = u.raw;
+      frag.appendChild(linkEl);
+      cursor = u.end;
+    }
+    if (cursor < raw.length) {
+      frag.appendChild(document.createTextNode(raw.slice(cursor)));
+    }
     return frag;
   }
 
+  if (!maybeLink) {
+    const style = defaultStyle();
+    let lastIdx = 0;
+    ESC_TOKEN_RE.lastIndex = 0;
+
+    let match: RegExpExecArray | null;
+    while ((match = ESC_TOKEN_RE.exec(raw)) !== null) {
+      if (match.index > lastIdx) {
+        appendStyledSegment(frag, raw.slice(lastIdx, match.index), style);
+      }
+
+      const params = match[1];
+      const finalByte = match[2];
+      // Only interpret SGR (`m`) sequences as visual styles; drop cursor/erase/OSC control codes cleanly
+      if (finalByte === "m" && params !== undefined) {
+        applySgrParams(style, params);
+      }
+
+      lastIdx = ESC_TOKEN_RE.lastIndex;
+    }
+
+    if (lastIdx < raw.length) {
+      appendStyledSegment(frag, raw.slice(lastIdx), style);
+    }
+
+    return frag;
+  }
+
+  // Full ANSI + link pass: parse styled runs, detect URLs on plain text, and wrap link spans
+  // without breaking ANSI styles (such as Vite bolding the port number inside a cyan URL).
   const style = defaultStyle();
+  const runs: StyledRun[] = [];
+  let plainOffset = 0;
   let lastIdx = 0;
+  let currentOscUrl: string | null = null;
   ESC_TOKEN_RE.lastIndex = 0;
 
   let match: RegExpExecArray | null;
   while ((match = ESC_TOKEN_RE.exec(raw)) !== null) {
     if (match.index > lastIdx) {
-      appendStyledSegment(frag, raw.slice(lastIdx, match.index), style);
+      const text = raw.slice(lastIdx, match.index);
+      runs.push({
+        text,
+        style: cloneStyle(style),
+        oscUrl: currentOscUrl,
+        start: plainOffset,
+        end: plainOffset + text.length,
+      });
+      plainOffset += text.length;
     }
 
     const params = match[1];
     const finalByte = match[2];
-    // Only interpret SGR (`m`) sequences as visual styles; drop cursor/erase/OSC control codes cleanly
+    const oscBody = match[3];
     if (finalByte === "m" && params !== undefined) {
       applySgrParams(style, params);
+    } else if (oscBody !== undefined && oscBody.startsWith("8;")) {
+      currentOscUrl = parseOsc8Url(oscBody);
     }
 
     lastIdx = ESC_TOKEN_RE.lastIndex;
   }
 
   if (lastIdx < raw.length) {
-    appendStyledSegment(frag, raw.slice(lastIdx), style);
+    const text = raw.slice(lastIdx);
+    runs.push({
+      text,
+      style: cloneStyle(style),
+      oscUrl: currentOscUrl,
+      start: plainOffset,
+      end: plainOffset + text.length,
+    });
+  }
+
+  if (runs.length === 0) return frag;
+
+  const plainText = runs.map((r) => r.text).join("");
+  const linkSpans = collectLinkSpans(runs, plainText);
+
+  if (linkSpans.length === 0) {
+    for (const run of runs) {
+      appendStyledSegment(frag, run.text, run.style);
+    }
+    return frag;
+  }
+
+  let spanIdx = 0;
+  let currentLinkEl: HTMLSpanElement | null = null;
+  let currentSpanEnd = -1;
+
+  for (const run of runs) {
+    let cursor = run.start;
+    while (cursor < run.end) {
+      while (spanIdx < linkSpans.length && linkSpans[spanIdx].end <= cursor) {
+        spanIdx++;
+      }
+
+      const span = spanIdx < linkSpans.length ? linkSpans[spanIdx] : null;
+      if (span && cursor >= span.start && cursor < span.end) {
+        if (!currentLinkEl || currentSpanEnd !== span.end) {
+          currentLinkEl = createLogLinkElement(span.url, span.raw);
+          currentSpanEnd = span.end;
+          frag.appendChild(currentLinkEl);
+        }
+        const sliceEnd = Math.min(run.end, span.end);
+        const subText = run.text.slice(cursor - run.start, sliceEnd - run.start);
+        appendStyledSegment(currentLinkEl, subText, run.style);
+        cursor = sliceEnd;
+        if (cursor >= span.end) {
+          currentLinkEl = null;
+          currentSpanEnd = -1;
+          spanIdx++;
+        }
+      } else {
+        currentLinkEl = null;
+        currentSpanEnd = -1;
+        const nextBoundary = span ? Math.min(run.end, span.start) : run.end;
+        const subText = run.text.slice(cursor - run.start, nextBoundary - run.start);
+        appendStyledSegment(frag, subText, run.style);
+        cursor = nextBoundary;
+      }
+    }
   }
 
   return frag;
 }
 
-function appendStyledSegment(frag: DocumentFragment, text: string, st: SgrStyle): void {
+function appendStyledSegment(parent: Node, text: string, st: SgrStyle): void {
   if (!text) return;
   if (!hasAnyStyle(st)) {
-    frag.appendChild(document.createTextNode(text));
+    parent.appendChild(document.createTextNode(text));
     return;
   }
 
@@ -202,5 +431,5 @@ function appendStyledSegment(frag: DocumentFragment, text: string, st: SgrStyle)
     span.style.textDecoration = dec.join(" ");
   }
   span.textContent = text;
-  frag.appendChild(span);
+  parent.appendChild(span);
 }
