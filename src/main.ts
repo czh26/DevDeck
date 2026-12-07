@@ -1,6 +1,6 @@
-import { api, type ProjectRuntimeState } from "./api/tauri";
+import { api, type ProjectConfig, type ProjectRuntimeState } from "./api/tauri";
 import { store } from "./store";
-import { byId, showToast } from "./utils/dom";
+import { byId, createEl, showToast } from "./utils/dom";
 import { GitView } from "./views/gitView";
 import { LogView } from "./views/logView";
 import { PortTableView } from "./views/portTable";
@@ -23,6 +23,7 @@ async function bootstrap(): Promise<void> {
   const btnWinMinimize = byId<HTMLButtonElement>("btn-win-minimize");
   const btnWinMaximize = byId<HTMLButtonElement>("btn-win-maximize");
   const btnWinClose = byId<HTMLButtonElement>("btn-win-close");
+  const contextMenuEl = byId("app-context-menu");
 
   let maximizeSyncQueued = false;
   const syncMaximizeState = async (): Promise<void> => {
@@ -126,6 +127,116 @@ async function bootstrap(): Promise<void> {
   store.onConfig(renderTopSummary);
   store.onStateChange(renderTopSummary);
 
+  // Custom right-click context menu: keep ONLY "刷新" and "删除" (replaces default browser menu)
+  let contextTargetProject: ProjectConfig | null = null;
+  let contextMenuOpen = false;
+
+  const closeContextMenu = () => {
+    if (!contextMenuOpen) return;
+    contextMenuOpen = false;
+    contextTargetProject = null;
+    contextMenuEl.classList.add("is-hidden");
+    contextMenuEl.replaceChildren();
+  };
+
+  const refreshWorkbench = async () => {
+    try {
+      const snap = await api.getWorkspaceSnapshot();
+      store.hydrate(snap);
+      if (store.uiState.activeTab === "ports") {
+        await portTable.refresh();
+      } else {
+        gitView.refreshOnWakeOrFocus();
+        terminalView.refreshOnWakeOrFocus();
+      }
+      showToast({ kind: "success", title: "已刷新", message: "" }, 1600);
+    } catch (err) {
+      showToast({ kind: "error", title: "刷新失败", message: String(err) });
+    }
+  };
+
+  const openContextMenu = (x: number, y: number, project: ProjectConfig | null) => {
+    contextTargetProject = project;
+    contextMenuOpen = true;
+
+    const frag = document.createDocumentFragment();
+    const refreshBtn = createEl("button", {
+      className: "context-menu-item",
+      attrs: { type: "button", role: "menuitem", "data-ctx-action": "refresh" },
+    });
+    refreshBtn.append(
+      createEl("span", { className: "context-menu-icon", text: "↻" }),
+      createEl("span", { className: "context-menu-label", text: "刷新" })
+    );
+    frag.appendChild(refreshBtn);
+
+    if (project) {
+      frag.appendChild(createEl("div", { className: "context-menu-sep" }));
+      const deleteBtn = createEl("button", {
+        className: "context-menu-item is-danger",
+        attrs: { type: "button", role: "menuitem", "data-ctx-action": "delete-project" },
+      });
+      deleteBtn.append(
+        createEl("span", { className: "context-menu-icon", text: "✕" }),
+        createEl("span", { className: "context-menu-label", text: "删除" })
+      );
+      frag.appendChild(deleteBtn);
+    }
+
+    contextMenuEl.replaceChildren(frag);
+    contextMenuEl.classList.remove("is-hidden");
+    contextMenuEl.style.left = "0px";
+    contextMenuEl.style.top = "0px";
+
+    const rect = contextMenuEl.getBoundingClientRect();
+    const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+    contextMenuEl.style.left = `${Math.min(x, maxX)}px`;
+    contextMenuEl.style.top = `${Math.min(y, maxY)}px`;
+  };
+
+  contextMenuEl.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-ctx-action]");
+    if (!btn) return;
+    const action = btn.dataset.ctxAction;
+    const targetProject = contextTargetProject;
+    closeContextMenu();
+
+    if (action === "refresh") {
+      void refreshWorkbench();
+    } else if (action === "delete-project" && targetProject) {
+      modals.openDeleteProjectConfirm(targetProject);
+    }
+  });
+
+  document.addEventListener("contextmenu", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+
+    // Preserve native text input menu and TerminalView's custom copy/paste right-click
+    if (
+      target.closest("#term-xterm-host") ||
+      target.closest("input, textarea, [contenteditable='true']")
+    ) {
+      closeContextMenu();
+      return;
+    }
+
+    ev.preventDefault();
+    const card = target.closest<HTMLElement>(".project-card[data-project-id]");
+    const project = card?.dataset.projectId ? store.getProject(card.dataset.projectId) ?? null : null;
+    openContextMenu(ev.clientX, ev.clientY, project);
+  });
+
+  document.addEventListener("mousedown", (ev) => {
+    if (contextMenuOpen && !contextMenuEl.contains(ev.target as Node)) {
+      closeContextMenu();
+    }
+  });
+  window.addEventListener("blur", closeContextMenu);
+  window.addEventListener("resize", closeContextMenu);
+  byId("sidebar-list").addEventListener("scroll", closeContextMenu, { passive: true });
+
   // Global keyboard shortcuts
   window.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
@@ -143,6 +254,7 @@ async function bootstrap(): Promise<void> {
         void logView.clearActiveLogs();
       }
     } else if (ev.key === "Escape") {
+      closeContextMenu();
       logView.closeQrPopover();
       gitView.closeCommitDrawer();
     }

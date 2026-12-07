@@ -2692,6 +2692,111 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   background-color: #080b14 !important;
 }
 
+/* Custom Context Menu — Studio Dark Frosted Glass */
+.context-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 136px;
+  padding: 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-overlay);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--specular-top), var(--shadow-overlay);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+}
+
+.context-menu-item {
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.context-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.context-menu-item.is-danger {
+  color: var(--signal-crimson);
+}
+
+.context-menu-item.is-danger:hover {
+  background: var(--signal-crimson-dim);
+  color: #ffe4e6;
+}
+
+.context-menu-icon {
+  width: 14px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.9;
+  flex-shrink: 0;
+}
+
+.context-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border-subtle);
+}
+
+/* Delete Project Safe Confirmation Notice */
+.confirm-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.delete-safe-notice {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(52, 230, 168, 0.1);
+  border: 1px solid var(--accent-signal-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.delete-safe-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--accent-signal);
+}
+
+.delete-safe-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.delete-warn-notice {
+  padding: 8px 11px;
+  border-radius: var(--radius-xs);
+  background: var(--signal-amber-dim);
+  border: 1px solid var(--signal-amber-border);
+  color: var(--signal-amber);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dot-starting,
   .build-progress[data-phase="building"] .build-progress-indicator,
