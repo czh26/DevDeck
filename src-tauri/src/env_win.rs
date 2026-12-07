@@ -1,0 +1,1692 @@
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use unicase::UniCase;
+
+/// Case-insensitive ordered Windows environment map preserving canonical key casing.
+#[derive(Debug, Clone, Default)]
+pub struct WinEnvMap {
+    inner: IndexMap<UniCase<String>, (String, String)>,
+}
+
+impl WinEnvMap {
+    pub fn new() -> Self {
+        Self {
+            inner: IndexMap::new(),
+        }
+    }
+
+    pub fn from_current_process() -> Self {
+        let mut map = Self::new();
+        for (k, v) in std::env::vars() {
+            map.insert(k, v);
+        }
+        map
+    }
+
+    /// Insert or update a key case-insensitively without creating duplicate keys like `Path` vs `PATH`.
+    pub fn insert(&mut self, key: String, value: String) {
+        let lookup = UniCase::new(key.clone());
+        if let Some((existing_key, existing_val)) = self.inner.get_mut(&lookup) {
+            *existing_val = value;
+            // Preserve canonical casing if already present (e.g. `Path`), unless empty
+            if existing_key.is_empty() {
+                *existing_key = key;
+            }
+        } else {
+            self.inner.insert(lookup, (key, value));
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.inner
+            .get(&UniCase::new(key.to_string()))
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<String> {
+        self.inner
+            .shift_remove(&UniCase::new(key.to_string()))
+            .map(|(_, v)| v)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.inner.values().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Expand `%VAR%` placeholders purely against this in-memory case-insensitive dictionary
+    /// (never calls stale process-level `ExpandEnvironmentStringsW`).
+    /// Supports chained references up to depth 5 while keeping unknown `%NAME%` intact.
+    pub fn expand_vars(&self, input: &str) -> String {
+        let mut current = input.to_string();
+        for _ in 0..5 {
+            let expanded = expand_once(&current, self);
+            if expanded == current {
+                break;
+            }
+            current = expanded;
+        }
+        current
+    }
+
+    /// Build a Windows `CREATE_UNICODE_ENVIRONMENT` environment block:
+    /// sorted case-insensitively as `KEY=VALUE\0...KEY=VALUE\0\0` in UTF-16.
+    pub fn to_utf16_env_block(&self) -> Vec<u16> {
+        let mut pairs: Vec<(&str, &str)> = self.iter().collect();
+        pairs.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+
+        let mut block: Vec<u16> = Vec::with_capacity(pairs.len() * 32);
+        for (k, v) in pairs {
+            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+                continue;
+            }
+            block.extend(k.encode_utf16());
+            block.push('=' as u16);
+            block.extend(v.encode_utf16());
+            block.push(0);
+        }
+        block.push(0);
+        if block.len() == 1 {
+            block.push(0);
+        }
+        block
+    }
+}
+
+fn expand_once(input: &str, env: &WinEnvMap) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let Some(rel_end) = input[i + 1..].find('%') {
+                let end = i + 1 + rel_end;
+                let var_name = &input[i + 1..end];
+                if !var_name.is_empty() {
+                    if let Some(val) = env.get(var_name) {
+                        out.push_str(val);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                // Unknown or empty `%%`: keep literal up to opening `%` or closing `%`
+                out.push('%');
+                i += 1;
+                continue;
+            }
+        }
+        // Safe UTF-8 character copy
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct RegistryEnvEntry {
+    pub name: String,
+    pub value: String,
+    pub is_expand_sz: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RegistryEnvSnapshot {
+    pub hklm: Vec<RegistryEnvEntry>,
+    pub hkcu: Vec<RegistryEnvEntry>,
+}
+
+/// Merge base process env + fresh HKLM/HKCU registry env + fullstack env + project env + Path dedup.
+/// Pure function taking an explicit `RegistryEnvSnapshot` so it is 100% deterministic and unit-testable.
+pub fn build_merged_env(
+    base_env: WinEnvMap,
+    registry: &RegistryEnvSnapshot,
+    extra_paths: &[String],
+    project_env: &BTreeMap<String, String>,
+    inject_fullstack_env: bool,
+) -> WinEnvMap {
+    let mut env = base_env;
+    let fallback_process_path = env.get("Path").map(|s| s.to_string());
+
+    let mut hklm_path: Option<(String, bool)> = None;
+    let mut hkcu_path: Option<(String, bool)> = None;
+
+    // Track entries that require REG_EXPAND_SZ expansion after all raw keys are loaded
+    let mut expand_keys: Vec<String> = Vec::new();
+
+    for entry in &registry.hklm {
+        if entry.name.eq_ignore_ascii_case("Path") {
+            hklm_path = Some((entry.value.clone(), entry.is_expand_sz));
+        } else {
+            env.insert(entry.name.clone(), entry.value.clone());
+            if entry.is_expand_sz {
+                expand_keys.push(entry.name.clone());
+            }
+        }
+    }
+
+    for entry in &registry.hkcu {
+        if entry.name.eq_ignore_ascii_case("Path") {
+            hkcu_path = Some((entry.value.clone(), entry.is_expand_sz));
+        } else {
+            env.insert(entry.name.clone(), entry.value.clone());
+            if entry.is_expand_sz {
+                expand_keys.push(entry.name.clone());
+            }
+        }
+    }
+
+    // Inject fullstack ANSI / Python UTF-8 env vars (user project_env may override)
+    if inject_fullstack_env {
+        env.insert("FORCE_COLOR".into(), "1".into());
+        env.insert("CLICOLOR_FORCE".into(), "1".into());
+        env.insert("SPRING_OUTPUT_ANSI_ENABLED".into(), "ALWAYS".into());
+        env.insert("PYTHONUTF8".into(), "1".into());
+        env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    }
+
+    // Apply project-level overrides (non-PATH first so Path expansion can reference them too)
+    let mut project_path_override: Option<String> = None;
+    for (k, v) in project_env {
+        if k.eq_ignore_ascii_case("Path") {
+            project_path_override = Some(v.clone());
+        } else {
+            env.insert(k.clone(), v.clone());
+            if v.contains('%') {
+                expand_keys.push(k.clone());
+            }
+        }
+    }
+
+    // Expand all REG_EXPAND_SZ keys in-memory against our newly built dictionary
+    for key in expand_keys {
+        if let Some(raw) = env.get(&key).map(|s| s.to_string()) {
+            let expanded = env.expand_vars(&raw);
+            env.insert(key, expanded);
+        }
+    }
+
+    // Assemble PATH strictly in priority order:
+    // extraPaths -> project PATH override (if any) -> HKLM\Path -> HKCU\Path (fallback process PATH if registry empty)
+    let mut path_segments: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let mut push_path_list = |raw_list: &str, should_expand: bool| {
+        let effective = if should_expand {
+            env.expand_vars(raw_list)
+        } else {
+            raw_list.to_string()
+        };
+        for seg in effective.split(';') {
+            let trimmed = seg.trim().trim_matches('"');
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = trimmed.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            if seen.insert(norm) {
+                path_segments.push(trimmed.to_string());
+            }
+        }
+    };
+
+    for p in extra_paths {
+        push_path_list(p, true);
+    }
+
+    if let Some(ref proj_p) = project_path_override {
+        push_path_list(proj_p, true);
+    }
+
+    let mut had_registry_path = false;
+    if let Some((ref sys_p, _)) = hklm_path {
+        had_registry_path = true;
+        // Always expand %VAR% in PATH (even if stored as REG_SZ by some installers)
+        push_path_list(sys_p, true);
+    }
+    if let Some((ref usr_p, _)) = hkcu_path {
+        had_registry_path = true;
+        push_path_list(usr_p, true);
+    }
+
+    if !had_registry_path {
+        if let Some(ref proc_p) = fallback_process_path {
+            push_path_list(proc_p, true);
+        }
+    }
+
+    env.insert("Path".into(), path_segments.join(";"));
+    env
+}
+
+/// Read live HKLM & HKCU registry Environment tables and assemble the fresh environment.
+pub fn build_fresh_project_env(
+    extra_paths: &[String],
+    project_env: &BTreeMap<String, String>,
+    inject_fullstack_env: bool,
+) -> WinEnvMap {
+    let base = WinEnvMap::from_current_process();
+    let snapshot = read_windows_registry_env();
+    build_merged_env(base, &snapshot, extra_paths, project_env, inject_fullstack_env)
+}
+
+#[cfg(windows)]
+pub fn read_windows_registry_env() -> RegistryEnvSnapshot {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    fn read_key(root: HKEY, subkey: &str) -> Vec<RegistryEnvEntry> {
+        let mut entries = Vec::new();
+        let wide_subkey: Vec<u16> = OsStr::new(subkey)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(root, PCWSTR(wide_subkey.as_ptr()), 0, KEY_READ, &mut hkey).is_err() {
+                return entries;
+            }
+
+            let mut index: u32 = 0;
+            let mut name_buf: Vec<u16> = vec![0; 512];
+            let mut data_buf: Vec<u8> = vec![0; 4096];
+
+            loop {
+                let mut name_len = name_buf.len() as u32;
+                let mut data_len = data_buf.len() as u32;
+                let mut value_type = REG_VALUE_TYPE(0);
+
+                let status = RegEnumValueW(
+                    hkey,
+                    index,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    Some(&mut value_type.0),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                );
+
+                if status == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                if status == ERROR_MORE_DATA {
+                    if name_len as usize >= name_buf.len() {
+                        name_buf.resize(name_len as usize + 128, 0);
+                    }
+                    if data_len as usize > data_buf.len() {
+                        data_buf.resize(data_len as usize + 512, 0);
+                    }
+                    continue;
+                }
+                if status != ERROR_SUCCESS {
+                    break;
+                }
+
+                index += 1;
+
+                if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
+                    continue;
+                }
+
+                let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                if name.is_empty() {
+                    continue;
+                }
+
+                let u16_count = (data_len as usize) / 2;
+                let mut wide_val: Vec<u16> = Vec::with_capacity(u16_count);
+                for chunk in data_buf[..u16_count * 2].chunks_exact(2) {
+                    wide_val.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                }
+                while wide_val.last() == Some(&0) {
+                    wide_val.pop();
+                }
+                let value = String::from_utf16_lossy(&wide_val);
+
+                entries.push(RegistryEnvEntry {
+                    name,
+                    value,
+                    is_expand_sz: value_type == REG_EXPAND_SZ,
+                });
+            }
+
+            let _ = RegCloseKey(hkey);
+        }
+
+        entries
+    }
+
+    RegistryEnvSnapshot {
+        hklm: read_key(
+            HKEY_LOCAL_MACHINE,
+            "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+        ),
+        hkcu: read_key(HKEY_CURRENT_USER, "Environment"),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn read_windows_registry_env() -> RegistryEnvSnapshot {
+    RegistryEnvSnapshot::default()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCommand {
+    /// Application passed as `lpApplicationName` to `CreateProcessW` (`.exe` directly, or `cmd.exe` for `.cmd`/`.bat`).
+    pub application: PathBuf,
+    /// Full Win32 `lpCommandLine` string.
+    pub command_line: String,
+    /// Arguments portion only (without `argv[0]`), suitable for `ShellExecuteExW` `lpParameters`.
+    pub parameters: String,
+    /// True if the target executable is a `.cmd` or `.bat` batch script wrapped in `cmd.exe /d /s /c`.
+    pub is_batch: bool,
+    /// Actual resolved target file on disk.
+    pub resolved_path: PathBuf,
+}
+
+/// Resolve an executable using `which::which_in` with refreshed `PATH` and `PATHEXT`,
+/// then format the exact Win32 `lpApplicationName` + `lpCommandLine`.
+pub fn resolve_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &WinEnvMap,
+) -> Result<ResolvedCommand, String> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return Err("启动命令不能为空".into());
+    }
+
+    let path_var = env.get("Path").unwrap_or("");
+    let resolved = resolve_executable_path(trimmed, cwd, path_var, env.get("PATHEXT"))?;
+
+    let ext_lower = resolved
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let is_batch = ext_lower == "cmd" || ext_lower == "bat";
+
+    if is_batch {
+        let cmd_exe = resolve_cmd_exe(env);
+        let parameters = build_cmd_batch_parameters(&resolved, args)?;
+        let command_line = format!(
+            "{} {}",
+            quote_win32_arg(&cmd_exe.to_string_lossy()),
+            parameters
+        );
+        Ok(ResolvedCommand {
+            application: cmd_exe,
+            command_line,
+            parameters,
+            is_batch: true,
+            resolved_path: resolved,
+        })
+    } else {
+        let parameters = build_direct_exe_parameters(args)?;
+        let command_line = if parameters.is_empty() {
+            quote_win32_arg(&resolved.to_string_lossy())
+        } else {
+            format!(
+                "{} {}",
+                quote_win32_arg(&resolved.to_string_lossy()),
+                parameters
+            )
+        };
+        Ok(ResolvedCommand {
+            application: resolved.clone(),
+            command_line,
+            parameters,
+            is_batch: false,
+            resolved_path: resolved,
+        })
+    }
+}
+
+fn resolve_executable_path(
+    program: &str,
+    cwd: &Path,
+    path_var: &str,
+    pathext: Option<&str>,
+) -> Result<PathBuf, String> {
+    // 1. Primary path: `which::which_in` using refreshed PATH
+    if let Ok(found) = which::which_in(program, Some(path_var), cwd) {
+        return Ok(found);
+    }
+
+    // 2. If `program` has a path separator (relative or absolute), probe directly with PATHEXT
+    let candidate_base = Path::new(program);
+    let exts: Vec<String> = pathext
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if program.contains('\\') || program.contains('/') {
+        let abs = if candidate_base.is_absolute() {
+            candidate_base.to_path_buf()
+        } else {
+            cwd.join(candidate_base)
+        };
+        if abs.is_file() {
+            return Ok(abs);
+        }
+        if abs.extension().is_none() {
+            for ext in &exts {
+                let with_ext = PathBuf::from(format!("{}{}", abs.display(), ext));
+                if with_ext.is_file() {
+                    return Ok(with_ext);
+                }
+            }
+        }
+    } else {
+        // Fallback manual scan honoring custom refreshed PATHEXT
+        for dir in path_var.split(';') {
+            let dir = dir.trim().trim_matches('"');
+            if dir.is_empty() {
+                continue;
+            }
+            let base = Path::new(dir).join(program);
+            if base.is_file() {
+                return Ok(base);
+            }
+            for ext in &exts {
+                let with_ext = PathBuf::from(format!("{}{}", base.display(), ext));
+                if with_ext.is_file() {
+                    return Ok(with_ext);
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "在最新 PATH 中找不到可执行文件 `{}`（请检查工具是否已安装或配置 extraPaths）",
+        program
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedIde {
+    pub name: String,
+    pub path: String,
+    pub source: String,
+}
+
+fn split_cli_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+
+    for ch in input.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn strip_matching_outer_quotes(s: &str) -> Option<&str> {
+    if s.len() >= 2 {
+        let bytes = s.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            let inner = &s[1..s.len() - 1];
+            if !inner.contains(first as char) {
+                return Some(inner);
+            }
+        }
+    }
+    None
+}
+
+fn find_unquoted_exe_arg_split(expanded: &str) -> Option<(String, Vec<String>)> {
+    const EXTS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
+    let lower = expanded.to_ascii_lowercase();
+    let mut candidates: Vec<usize> = Vec::new();
+
+    for ext in EXTS {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(ext) {
+            let end = search_from + rel + ext.len();
+            if let Some(next_ch) = expanded[end..].chars().next() {
+                if next_ch.is_whitespace() {
+                    candidates.push(end);
+                }
+            }
+            search_from = end;
+        }
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    // Prefer a split boundary whose prefix is an existing executable on disk
+    for &idx in &candidates {
+        let prefix = expanded[..idx].trim();
+        if Path::new(prefix).is_file() {
+            let rest = expanded[idx..].trim();
+            return Some((prefix.to_string(), split_cli_tokens(rest)));
+        }
+    }
+
+    let idx = candidates[0];
+    let prefix = expanded[..idx].trim();
+    let rest = expanded[idx..].trim();
+    Some((prefix.to_string(), split_cli_tokens(rest)))
+}
+
+/// Parse the user-configured global IDE address/command (supports full `.exe`/`.cmd` paths
+/// with spaces, Explorer "Copy as path" quotes, `%VAR%` expansion, and optional CLI flags).
+pub fn parse_editor_command(raw: &str, env: &WinEnvMap) -> (String, Vec<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return ("code".to_string(), Vec::new());
+    }
+
+    let expanded = env.expand_vars(trimmed);
+    let expanded = expanded.trim();
+    if expanded.is_empty() {
+        return ("code".to_string(), Vec::new());
+    }
+
+    // 1. Single quoted path (e.g. `"C:\Program Files\Microsoft VS Code\Code.exe"`)
+    if let Some(inner) = strip_matching_outer_quotes(expanded) {
+        let inner_trimmed = inner.trim();
+        if !inner_trimmed.is_empty() {
+            return (inner_trimmed.to_string(), Vec::new());
+        }
+    }
+
+    // 2. Quoted program followed by arguments (e.g. `"C:\...\Code.exe" --new-window`)
+    if expanded.starts_with('"') || expanded.starts_with('\'') {
+        let tokens = split_cli_tokens(expanded);
+        if let Some((first, rest)) = tokens.split_first() {
+            return (first.clone(), rest.to_vec());
+        }
+    }
+
+    // 3. Unquoted path containing separators: never split paths with spaces unless followed by args after `.exe/.cmd/.bat/.com`
+    if expanded.contains('\\') || expanded.contains('/') {
+        let p = Path::new(expanded);
+        if p.is_file() || p.is_dir() {
+            return (expanded.to_string(), Vec::new());
+        }
+        if let Some(split) = find_unquoted_exe_arg_split(expanded) {
+            return split;
+        }
+        return (expanded.to_string(), Vec::new());
+    }
+
+    // 4. Bare CLI command name with optional flags (e.g. `code` or `code -n`)
+    let tokens = split_cli_tokens(expanded);
+    if let Some((first, rest)) = tokens.split_first() {
+        (first.clone(), rest.to_vec())
+    } else {
+        ("code".to_string(), Vec::new())
+    }
+}
+
+/// Detect whether `exe_path` points to the standalone Antigravity desktop agent app
+/// (`Antigravity.exe` with `resources/app.asar` / `resources/bin/language_server.exe`,
+/// lacking VS Code's `resources/app/product.json`) rather than Antigravity IDE.
+pub fn is_non_ide_antigravity_desktop(exe_path: &Path) -> bool {
+    let is_antigravity_exe = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("Antigravity.exe"))
+        .unwrap_or(false);
+    if !is_antigravity_exe {
+        return false;
+    }
+    let Some(dir) = exe_path.parent() else {
+        return false;
+    };
+    if dir.join("resources").join("app").join("product.json").is_file() {
+        return false;
+    }
+    dir.join("resources").join("app.asar").is_file()
+        || dir
+            .join("resources")
+            .join("bin")
+            .join("language_server.exe")
+            .is_file()
+}
+
+/// Resolve the configured global IDE path/command and append `project_cwd` as target argument.
+pub fn resolve_editor_command(
+    raw_editor: &str,
+    project_cwd: &Path,
+    env: &WinEnvMap,
+) -> Result<ResolvedCommand, String> {
+    resolve_editor_command_for_target(raw_editor, project_cwd, project_cwd, env)
+}
+
+/// Resolve the configured global IDE path/command within `work_dir` and append `target_path` (folder or file).
+pub fn resolve_editor_command_for_target(
+    raw_editor: &str,
+    work_dir: &Path,
+    target_path: &Path,
+    env: &WinEnvMap,
+) -> Result<ResolvedCommand, String> {
+    let (program, mut args) = parse_editor_command(raw_editor, env);
+    let program_path = Path::new(&program);
+    if program_path.is_dir() {
+        return Err(format!(
+            "配置的 IDE 地址「{}」是一个文件夹，请在「全局设置」中选择具体的 .exe / .cmd 可执行文件",
+            program
+        ));
+    }
+
+    args.push(target_path.to_string_lossy().to_string());
+    let resolved = resolve_command(&program, &args, work_dir, env).map_err(|_| {
+        format!(
+            "找不到 IDE 可执行程序「{}」，请点击右上角「设置」在全局设置中配置正确的 IDE 地址",
+            program
+        )
+    })?;
+
+    if is_non_ide_antigravity_desktop(&resolved.resolved_path) {
+        let hint = detect_installed_ides()
+            .into_iter()
+            .find(|ide| ide.name.eq_ignore_ascii_case("Antigravity IDE"))
+            .map(|ide| format!("（检测到本机路径：{}）", ide.path))
+            .unwrap_or_default();
+        return Err(format!(
+            "当前配置的「{}」是 Antigravity 桌面客户端，不支持直接打开项目目录；请点击右上角「设置」改选 Antigravity IDE.exe{}",
+            resolved.resolved_path.display(),
+            hint
+        ));
+    }
+
+    Ok(resolved)
+}
+
+fn resolve_gui_exe_from_cli_script(script: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    if exe_names.is_empty() {
+        return None;
+    }
+    let is_exe = script
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if is_exe {
+        return Some(script.to_path_buf());
+    }
+
+    let mut cur = script.parent();
+    for _ in 0..4 {
+        let Some(dir) = cur else {
+            break;
+        };
+        for exe_name in exe_names {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() && !is_non_ide_antigravity_desktop(&candidate) {
+                return Some(candidate);
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+#[cfg(windows)]
+fn scan_uninstall_registry_ide_exes() -> Vec<(String, PathBuf)> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn query_string(hkey: HKEY, name: &str) -> Option<String> {
+        let wide_name = to_wide(name);
+        let mut data_type = REG_VALUE_TYPE(0);
+        let mut data_len: u32 = 0;
+        let st = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut data_type),
+                None,
+                Some(&mut data_len),
+            )
+        };
+        if st != ERROR_SUCCESS || (data_type != REG_SZ && data_type != REG_EXPAND_SZ) || data_len == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; data_len as usize];
+        let st = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                Some(&mut data_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        if st != ERROR_SUCCESS {
+            return None;
+        }
+        let u16_count = (data_len as usize) / 2;
+        let mut wide: Vec<u16> = buf[..u16_count * 2]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        while wide.last() == Some(&0) {
+            wide.pop();
+        }
+        let val = String::from_utf16_lossy(&wide).trim().to_string();
+        if val.is_empty() {
+            None
+        } else {
+            Some(val)
+        }
+    }
+
+    fn parse_display_icon_path(raw: &str) -> Option<PathBuf> {
+        let mut s = raw.trim();
+        if let Some(comma) = s.rfind(',') {
+            if s[comma + 1..].trim().parse::<i32>().is_ok() {
+                s = s[..comma].trim();
+            }
+        }
+        let s = s.trim_matches('"').trim();
+        if s.is_empty() {
+            return None;
+        }
+        let p = PathBuf::from(s);
+        if p.is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    let mut out = Vec::new();
+    let roots = [
+        (
+            HKEY_CURRENT_USER,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+    ];
+
+    for (root, subkey) in roots {
+        let sub_w = to_wide(subkey);
+        let mut parent = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut parent) }.is_err()
+        {
+            continue;
+        }
+
+        let mut idx = 0u32;
+        let mut name_buf = vec![0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let st = unsafe {
+                RegEnumKeyExW(
+                    parent,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                )
+            };
+            if st == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            idx += 1;
+            if st != ERROR_SUCCESS {
+                continue;
+            }
+
+            let child_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let child_w = to_wide(&child_name);
+            let mut child = HKEY::default();
+            if unsafe { RegOpenKeyExW(parent, PCWSTR(child_w.as_ptr()), 0, KEY_READ, &mut child) }
+                .is_err()
+            {
+                continue;
+            }
+
+            if let Some(display_name) = query_string(child, "DisplayName") {
+                let lower = display_name.to_ascii_lowercase();
+                let maybe_ide_name: Option<(&str, &[&str])> =
+                    if lower.contains("visual studio code insiders") {
+                        Some(("VS Code Insiders", &["Code - Insiders.exe"]))
+                    } else if lower.contains("visual studio code") {
+                        Some(("VS Code", &["Code.exe"]))
+                    } else if lower.contains("antigravity ide") {
+                        Some(("Antigravity IDE", &["Antigravity IDE.exe"]))
+                    } else if lower == "cursor" || lower.starts_with("cursor ") || lower.starts_with("cursor(") {
+                        Some(("Cursor", &["Cursor.exe"]))
+                    } else if lower.contains("windsurf") {
+                        Some(("Windsurf", &["Windsurf.exe"]))
+                    } else if lower == "trae" || lower.starts_with("trae ") {
+                        Some(("Trae", &["Trae.exe", "Trae CN.exe"]))
+                    } else if lower.contains("webstorm") {
+                        Some(("WebStorm", &["bin\\webstorm64.exe"]))
+                    } else if lower.contains("intellij idea") {
+                        Some(("IntelliJ IDEA", &["bin\\idea64.exe"]))
+                    } else if lower.contains("pycharm") {
+                        Some(("PyCharm", &["bin\\pycharm64.exe"]))
+                    } else if lower.contains("goland") {
+                        Some(("GoLand", &["bin\\goland64.exe"]))
+                    } else if lower.contains("rustrover") {
+                        Some(("RustRover", &["bin\\rustrover64.exe"]))
+                    } else if lower.contains("sublime text") {
+                        Some(("Sublime Text", &["subl.exe", "sublime_text.exe"]))
+                    } else {
+                        None
+                    };
+
+                if let Some((canonical_name, rel_exes)) = maybe_ide_name {
+                    let mut found_exe: Option<PathBuf> = None;
+                    if let Some(loc) = query_string(child, "InstallLocation") {
+                        let base = PathBuf::from(loc.trim_matches('"').trim());
+                        for rel in rel_exes {
+                            let cand = base.join(rel);
+                            if cand.is_file() {
+                                found_exe = Some(cand);
+                                break;
+                            }
+                        }
+                    }
+                    if found_exe.is_none() {
+                        if let Some(icon) = query_string(child, "DisplayIcon") {
+                            if let Some(p) = parse_display_icon_path(&icon) {
+                                if p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.eq_ignore_ascii_case("exe"))
+                                    .unwrap_or(false)
+                                {
+                                    found_exe = Some(p);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(exe) = found_exe {
+                        if !is_non_ide_antigravity_desktop(&exe) {
+                            out.push((canonical_name.to_string(), exe));
+                        }
+                    }
+                }
+            }
+
+            let _ = unsafe { RegCloseKey(child) };
+        }
+
+        let _ = unsafe { RegCloseKey(parent) };
+    }
+
+    out
+}
+
+#[cfg(not(windows))]
+fn scan_uninstall_registry_ide_exes() -> Vec<(String, PathBuf)> {
+    Vec::new()
+}
+
+/// Probe locally installed IDEs on Windows (common install directories, JetBrains Toolbox,
+/// Windows Uninstall registry for custom drives, and fresh PATH).
+pub fn detect_installed_ides() -> Vec<DetectedIde> {
+    let env = build_fresh_project_env(&[], &Default::default(), false);
+    let path_var = env.get("Path").unwrap_or("");
+    let pathext = env.get("PATHEXT");
+    let local_app_data = env.get("LOCALAPPDATA").map(PathBuf::from);
+    let program_files = env.get("ProgramFiles").map(PathBuf::from);
+    let program_files_x86 = env.get("ProgramFiles(x86)").map(PathBuf::from);
+    let registry_ides = scan_uninstall_registry_ide_exes();
+
+    let mut found: Vec<DetectedIde> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+
+    let mut push_if_valid = |name: &str, candidate: PathBuf, source: &str| -> bool {
+        if !candidate.is_file() || is_non_ide_antigravity_desktop(&candidate) {
+            return false;
+        }
+        let path_str = candidate.to_string_lossy().to_string();
+        let norm_path = path_str.to_ascii_lowercase();
+        let norm_name = name.to_ascii_lowercase();
+        if seen_names.contains(&norm_name) || seen_paths.contains(&norm_path) {
+            return true;
+        }
+        seen_names.insert(norm_name);
+        seen_paths.insert(norm_path);
+        found.push(DetectedIde {
+            name: name.to_string(),
+            path: path_str,
+            source: source.to_string(),
+        });
+        true
+    };
+
+    let find_in_path = |cmd: &str| -> Option<PathBuf> {
+        let cwd = Path::new(".");
+        resolve_executable_path(cmd, cwd, path_var, pathext).ok()
+    };
+
+    let find_prefixed_subdir_exe =
+        |parent: &Path, dir_prefix: &str, rel_exe: &str| -> Option<PathBuf> {
+            let entries = std::fs::read_dir(parent).ok()?;
+            let prefix_lower = dir_prefix.to_ascii_lowercase();
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .starts_with(&prefix_lower)
+                })
+                .map(|e| e.path())
+                .collect();
+            // Sort descending so newer version folders (e.g. 2025.2 > 2024.3) win
+            dirs.sort_by(|a, b| b.cmp(a));
+            for d in dirs {
+                let exe = d.join(rel_exe);
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+            None
+        };
+
+    // 1. Direct desktop editors (preferring direct GUI `.exe`, including custom-drive PATH / registry resolution)
+    let direct_specs: &[(&str, &[&str], &[&str], &[&str], &[&str])] = &[
+        (
+            "VS Code",
+            &["Programs\\Microsoft VS Code\\Code.exe"],
+            &["Microsoft VS Code\\Code.exe"],
+            &["code"],
+            &["Code.exe"],
+        ),
+        (
+            "VS Code Insiders",
+            &["Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe"],
+            &["Microsoft VS Code Insiders\\Code - Insiders.exe"],
+            &["code-insiders"],
+            &["Code - Insiders.exe"],
+        ),
+        (
+            "Cursor",
+            &["Programs\\cursor\\Cursor.exe", "cursor\\Cursor.exe"],
+            &["cursor\\Cursor.exe"],
+            &["cursor"],
+            &["Cursor.exe"],
+        ),
+        (
+            "Antigravity IDE",
+            &[
+                "Programs\\Antigravity IDE\\Antigravity IDE.exe",
+                "Programs\\Antigravity\\Antigravity.exe",
+            ],
+            &["Antigravity IDE\\Antigravity IDE.exe"],
+            &["antigravity-ide", "agy-ide", "antigravity"],
+            &["Antigravity IDE.exe", "Antigravity.exe"],
+        ),
+        (
+            "Trae",
+            &["Programs\\Trae\\Trae.exe", "Programs\\Trae CN\\Trae CN.exe"],
+            &["Trae\\Trae.exe", "Trae CN\\Trae CN.exe"],
+            &["trae"],
+            &["Trae.exe", "Trae CN.exe"],
+        ),
+        (
+            "Windsurf",
+            &["Programs\\Windsurf\\Windsurf.exe"],
+            &["Windsurf\\Windsurf.exe"],
+            &["windsurf"],
+            &["Windsurf.exe"],
+        ),
+        (
+            "Zed",
+            &["Programs\\Zed\\Zed.exe"],
+            &["Zed\\Zed.exe"],
+            &["zed"],
+            &["Zed.exe"],
+        ),
+        (
+            "Sublime Text",
+            &[],
+            &["Sublime Text\\subl.exe", "Sublime Text 3\\subl.exe"],
+            &["subl"],
+            &["subl.exe", "sublime_text.exe"],
+        ),
+    ];
+
+    for (name, local_rels, pf_rels, path_cmds, gui_exe_names) in direct_specs {
+        let mut matched = false;
+        if let Some(ref base) = local_app_data {
+            for rel in *local_rels {
+                if push_if_valid(name, base.join(rel), "detected") {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            for pf in [&program_files, &program_files_x86].into_iter().flatten() {
+                for rel in *pf_rels {
+                    if push_if_valid(name, pf.join(rel), "detected") {
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched {
+                    break;
+                }
+            }
+        }
+        if !matched {
+            for (reg_name, reg_exe) in &registry_ides {
+                if reg_name.eq_ignore_ascii_case(name) {
+                    if push_if_valid(name, reg_exe.clone(), "detected") {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            for cmd in *path_cmds {
+                if let Some(resolved) = find_in_path(cmd) {
+                    let preferred = resolve_gui_exe_from_cli_script(&resolved, gui_exe_names)
+                        .unwrap_or(resolved);
+                    if push_if_valid(name, preferred, "path") {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. JetBrains IDEs (direct install, Toolbox apps, Toolbox scripts, Uninstall registry, PATH)
+    let jetbrains_specs: &[(&str, &str, &str, &[&str])] = &[
+        ("WebStorm", "WebStorm", "bin\\webstorm64.exe", &["webstorm", "webstorm64"]),
+        ("IntelliJ IDEA", "IntelliJ IDEA", "bin\\idea64.exe", &["idea", "idea64"]),
+        ("PyCharm", "PyCharm", "bin\\pycharm64.exe", &["pycharm", "pycharm64"]),
+        ("GoLand", "GoLand", "bin\\goland64.exe", &["goland", "goland64"]),
+        ("RustRover", "RustRover", "bin\\rustrover64.exe", &["rustrover", "rustrover64"]),
+        ("PhpStorm", "PhpStorm", "bin\\phpstorm64.exe", &["phpstorm", "phpstorm64"]),
+        ("CLion", "CLion", "bin\\clion64.exe", &["clion", "clion64"]),
+        ("Rider", "JetBrains Rider", "bin\\rider64.exe", &["rider", "rider64"]),
+    ];
+
+    for (name, dir_prefix, rel_exe, cmds) in jetbrains_specs {
+        let mut matched = false;
+        if let Some(ref base) = local_app_data {
+            let local_progs = base.join("Programs");
+            if let Some(exe) = find_prefixed_subdir_exe(&local_progs, dir_prefix, rel_exe) {
+                matched = push_if_valid(name, exe, "detected");
+            }
+            if !matched {
+                for cmd in *cmds {
+                    let script = base
+                        .join("JetBrains")
+                        .join("Toolbox")
+                        .join("scripts")
+                        .join(format!("{}.cmd", cmd));
+                    if push_if_valid(name, script, "detected") {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            if let Some(ref pf) = program_files {
+                let jb_root = pf.join("JetBrains");
+                if let Some(exe) = find_prefixed_subdir_exe(&jb_root, dir_prefix, rel_exe) {
+                    matched = push_if_valid(name, exe, "detected");
+                }
+            }
+        }
+        if !matched {
+            for (reg_name, reg_exe) in &registry_ides {
+                if reg_name.eq_ignore_ascii_case(name) {
+                    if push_if_valid(name, reg_exe.clone(), "detected") {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            for cmd in *cmds {
+                if let Some(resolved) = find_in_path(cmd) {
+                    if push_if_valid(name, resolved, "path") {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    found
+}
+
+fn resolve_cmd_exe(env: &WinEnvMap) -> PathBuf {
+    if let Some(comspec) = env.get("COMSPEC") {
+        let p = PathBuf::from(comspec);
+        if p.is_file() {
+            return p;
+        }
+    }
+    if let Some(sys_root) = env.get("SystemRoot") {
+        let p = PathBuf::from(sys_root).join("System32").join("cmd.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("C:\\Windows\\System32\\cmd.exe")
+}
+
+/// Build Win32 `lpParameters` (args without `argv[0]`) for direct `.exe` execution.
+pub fn build_direct_exe_parameters(args: &[String]) -> Result<String, String> {
+    let mut out = String::new();
+    for (idx, arg) in args.iter().enumerate() {
+        if arg.contains('\0') {
+            return Err("命令参数包含非法空字节".into());
+        }
+        if idx > 0 {
+            out.push(' ');
+        }
+        out.push_str(&quote_win32_arg(arg));
+    }
+    Ok(out)
+}
+
+/// Build Win32 `lpCommandLine` for direct `.exe` execution following `CommandLineToArgvW` rules.
+pub fn build_direct_exe_command_line(exe: &Path, args: &[String]) -> Result<String, String> {
+    let params = build_direct_exe_parameters(args)?;
+    let exe_q = quote_win32_arg(&exe.to_string_lossy());
+    if params.is_empty() {
+        Ok(exe_q)
+    } else {
+        Ok(format!("{} {}", exe_q, params))
+    }
+}
+
+/// Build safe Win32 `lpParameters` for `.cmd` / `.bat` via `cmd.exe`:
+/// `/d /s /c ""C:\Program Files\...\tool.cmd" arg1 arg2"`
+pub fn build_cmd_batch_parameters(batch_path: &Path, args: &[String]) -> Result<String, String> {
+    let batch_str = batch_path.to_string_lossy();
+    if batch_str.contains('\r') || batch_str.contains('\n') || batch_str.contains('\0') {
+        return Err("批处理路径包含非法控制字符".into());
+    }
+
+    let mut inner = String::new();
+    // Always wrap batch path in inner double quotes to support paths with spaces like `C:\Program Files`
+    inner.push('"');
+    inner.push_str(&escape_batch_quoted_segment(&batch_str));
+    inner.push('"');
+
+    for arg in args {
+        if arg.contains('\r') || arg.contains('\n') || arg.contains('\0') {
+            return Err(format!("批处理参数包含非法换行或空字节: {:?}", arg));
+        }
+        inner.push(' ');
+        inner.push_str(&escape_cmd_batch_arg(arg));
+    }
+
+    // Outer double quotes required by `cmd.exe /d /s /c "..."` so `/s` strips exactly the outermost pair
+    Ok(format!("/d /s /c \"{}\"", inner))
+}
+
+/// Build safe Win32 `lpCommandLine` for `.cmd` / `.bat` scripts:
+/// `cmd.exe /d /s /c ""C:\Program Files\...\tool.cmd" arg1 arg2"`
+/// with strict double outer quotes and batch metacharacter escaping.
+pub fn build_cmd_batch_command_line(
+    cmd_exe: &Path,
+    batch_path: &Path,
+    args: &[String],
+) -> Result<String, String> {
+    let params = build_cmd_batch_parameters(batch_path, args)?;
+    Ok(format!(
+        "{} {}",
+        quote_win32_arg(&cmd_exe.to_string_lossy()),
+        params
+    ))
+}
+
+/// Standard Microsoft C runtime / `CommandLineToArgvW` argument quoting.
+pub fn quote_win32_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| c == ' ' || c == '\t' || c == '"' || c == '\n' || c == '\x0b');
+    if !needs_quotes {
+        return arg.to_string();
+    }
+
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                // Double all preceding backslashes, then escape the quote itself
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+
+    // Double trailing backslashes so they don't escape the closing quote
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn escape_batch_quoted_segment(s: &str) -> String {
+    s.replace('"', "\"\"")
+}
+
+/// Escape an argument passed to a `.cmd` / `.bat` via `cmd.exe /d /s /c "..."`.
+/// Protects batch metacharacters (`&`, `|`, `<`, `>`, `(`, `)`, `^`, `;`, `,`, `=`, `!`, `%`)
+/// and prevents command injection via embedded quotes.
+pub fn escape_cmd_batch_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_string();
+    }
+
+    let has_meta_or_space = arg.chars().any(|c| {
+        matches!(
+            c,
+            ' ' | '\t' | '"' | '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!' | ';' | ',' | '='
+        )
+    });
+
+    if !has_meta_or_space {
+        return arg.to_string();
+    }
+
+    // If the argument has no embedded double quotes and no `%`, wrapping in double quotes
+    // neutralizes all cmd.exe shell operators (& | < > ( ) ^ ; , =) cleanly.
+    if !arg.contains('"') && !arg.contains('%') && !arg.contains('!') {
+        let mut out = String::with_capacity(arg.len() + 2);
+        out.push('"');
+        let trailing_bs = arg.chars().rev().take_while(|&c| c == '\\').count();
+        out.push_str(arg);
+        for _ in 0..trailing_bs {
+            out.push('\\');
+        }
+        out.push('"');
+        return out;
+    }
+
+    // Complex argument with embedded quotes or `%` / `!`:
+    // Track cmd.exe quote parity so metacharacters outside quotes are caret-escaped
+    // and `%` / `!` cannot expand unintended variables.
+    let quoted = quote_win32_arg(arg);
+    let mut out = String::with_capacity(quoted.len() + 8);
+    let mut in_quotes = false;
+
+    for ch in quoted.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                out.push('"');
+            }
+            '%' => {
+                // Close quote if inside, emit ^%, reopen quote if we were inside
+                if in_quotes {
+                    out.push_str("\"^%\"");
+                } else {
+                    out.push_str("^%");
+                }
+            }
+            '&' | '|' | '<' | '>' | '(' | ')' | '^' => {
+                if in_quotes {
+                    out.push(ch);
+                } else {
+                    out.push('^');
+                    out.push(ch);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_case_insensitive_env_and_expand_sz() {
+        let mut base = WinEnvMap::new();
+        base.insert("PATH".into(), "C:\\OldPath".into());
+        base.insert("USERPROFILE".into(), "C:\\Users\\Alice".into());
+        base.insert("SystemRoot".into(), "C:\\Windows".into());
+
+        let snapshot = RegistryEnvSnapshot {
+            hklm: vec![
+                RegistryEnvEntry {
+                    name: "JAVA_HOME".into(),
+                    value: "C:\\Program Files\\Java\\jdk-21".into(),
+                    is_expand_sz: false,
+                },
+                RegistryEnvEntry {
+                    name: "Path".into(),
+                    value: "%SystemRoot%\\System32;%JAVA_HOME%\\bin;C:\\Shared\\Bin\\".into(),
+                    is_expand_sz: true,
+                },
+            ],
+            hkcu: vec![
+                RegistryEnvEntry {
+                    name: "NVM_SYMLINK".into(),
+                    value: "%USERPROFILE%\\nvm\\nodejs".into(),
+                    is_expand_sz: true,
+                },
+                RegistryEnvEntry {
+                    name: "PATH".into(),
+                    value: "%NVM_SYMLINK%;c:\\shared\\bin;%USERPROFILE%\\.cargo\\bin".into(),
+                    is_expand_sz: true,
+                },
+            ],
+        };
+
+        let mut proj_env = BTreeMap::new();
+        proj_env.insert("CUSTOM_TOOL".into(), "%JAVA_HOME%\\tools".into());
+        proj_env.insert("FORCE_COLOR".into(), "0".into()); // overrides injected FORCE_COLOR
+
+        let merged = build_merged_env(
+            base,
+            &snapshot,
+            &["D:\\Extra\\Bin".into(), "c:\\shared\\bin".into()],
+            &proj_env,
+            true,
+        );
+
+        // No duplicate Path/PATH entries
+        let path_keys: Vec<_> = merged
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("path"))
+            .collect();
+        assert_eq!(path_keys.len(), 1);
+
+        // Chained REG_EXPAND_SZ expansion worked against in-memory dict
+        assert_eq!(
+            merged.get("NVM_SYMLINK"),
+            Some("C:\\Users\\Alice\\nvm\\nodejs")
+        );
+        assert_eq!(
+            merged.get("CUSTOM_TOOL"),
+            Some("C:\\Program Files\\Java\\jdk-21\\tools")
+        );
+
+        // Exact Path priority: extraPaths -> HKLM -> HKCU with case-insensitive dedup
+        let path_val = merged.get("Path").unwrap();
+        let parts: Vec<&str> = path_val.split(';').collect();
+        assert_eq!(
+            parts,
+            vec![
+                "D:\\Extra\\Bin",
+                "c:\\shared\\bin",
+                "C:\\Windows\\System32",
+                "C:\\Program Files\\Java\\jdk-21\\bin",
+                "C:\\Users\\Alice\\nvm\\nodejs",
+                "C:\\Users\\Alice\\.cargo\\bin",
+            ]
+        );
+
+        // Fullstack env injected, project_env overrides FORCE_COLOR
+        assert_eq!(merged.get("PYTHONUTF8"), Some("1"));
+        assert_eq!(merged.get("PYTHONUNBUFFERED"), Some("1"));
+        assert_eq!(merged.get("SPRING_OUTPUT_ANSI_ENABLED"), Some("ALWAYS"));
+        assert_eq!(merged.get("FORCE_COLOR"), Some("0"));
+    }
+
+    #[test]
+    fn test_cmd_batch_double_outer_quotes_and_escaping() {
+        let cmd_exe = PathBuf::from("C:\\Windows\\System32\\cmd.exe");
+        let batch = PathBuf::from("C:\\Program Files\\nodejs\\pnpm.cmd");
+        let args = vec![
+            "run".into(),
+            "dev".into(),
+            "--host".into(),
+            "0.0.0.0".into(),
+            "--filter".into(),
+            "web&admin".into(),
+            "dir with spaces".into(),
+        ];
+
+        let line = build_cmd_batch_command_line(&cmd_exe, &batch, &args).unwrap();
+        assert!(line.starts_with("C:\\Windows\\System32\\cmd.exe /d /s /c \"\"C:\\Program Files\\nodejs\\pnpm.cmd\" "));
+        assert!(line.ends_with('"'));
+        assert!(line.contains("\"web&admin\""));
+        assert!(line.contains("\"dir with spaces\""));
+
+        // Reject newline injection
+        let bad = build_cmd_batch_command_line(&cmd_exe, &batch, &["a\ncalc".into()]);
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn test_parse_editor_command_variants() {
+        let mut env = WinEnvMap::new();
+        env.insert("LOCALAPPDATA".into(), "C:\\Users\\Alice\\AppData\\Local".into());
+
+        // Empty defaults to `code`
+        assert_eq!(parse_editor_command("   ", &env), ("code".into(), vec![]));
+
+        // Bare CLI command and flags
+        assert_eq!(parse_editor_command("code", &env), ("code".into(), vec![]));
+        assert_eq!(
+            parse_editor_command("code -n --reuse-window", &env),
+            ("code".into(), vec!["-n".into(), "--reuse-window".into()])
+        );
+
+        // Explorer "Copy as path" quoted path with spaces
+        assert_eq!(
+            parse_editor_command("\"C:\\Program Files\\Microsoft VS Code\\Code.exe\"", &env),
+            ("C:\\Program Files\\Microsoft VS Code\\Code.exe".into(), vec![])
+        );
+
+        // Quoted path with extra args
+        assert_eq!(
+            parse_editor_command("\"C:\\Program Files\\Microsoft VS Code\\Code.exe\" -n", &env),
+            (
+                "C:\\Program Files\\Microsoft VS Code\\Code.exe".into(),
+                vec!["-n".into()]
+            )
+        );
+
+        // Unquoted path with spaces must NOT split on directory spaces
+        assert_eq!(
+            parse_editor_command("C:\\Program Files\\Microsoft VS Code\\Code.exe", &env),
+            ("C:\\Program Files\\Microsoft VS Code\\Code.exe".into(), vec![])
+        );
+
+        // Unquoted path with spaces + trailing CLI args after `.exe`
+        assert_eq!(
+            parse_editor_command("C:\\Program Files\\Microsoft VS Code\\Code.exe --new-window", &env),
+            (
+                "C:\\Program Files\\Microsoft VS Code\\Code.exe".into(),
+                vec!["--new-window".into()]
+            )
+        );
+
+        // %VAR% expansion
+        assert_eq!(
+            parse_editor_command("%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe", &env),
+            (
+                "C:\\Users\\Alice\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe".into(),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn test_resolve_editor_command_rejects_dir_and_resolves_real_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_exe = dir.path().join("My IDE.exe");
+        std::fs::write(&fake_exe, b"stub").unwrap();
+        let proj_dir = dir.path().join("my-app");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let env = WinEnvMap::new();
+
+        // Directory path produces clear error pointing to global settings
+        let dir_err = resolve_editor_command(&dir.path().to_string_lossy(), &proj_dir, &env)
+            .unwrap_err();
+        assert!(dir_err.contains("文件夹"));
+        assert!(dir_err.contains("全局设置"));
+
+        // Real unquoted path with spaces resolves cleanly
+        let resolved = resolve_editor_command(&fake_exe.to_string_lossy(), &proj_dir, &env)
+            .expect("should resolve fake exe with spaces");
+        assert_eq!(resolved.application, fake_exe);
+        assert!(resolved.command_line.contains(&proj_dir.to_string_lossy().to_string()));
+        assert!(!resolved.parameters.contains("My IDE.exe"));
+        assert!(resolved.parameters.contains(&proj_dir.to_string_lossy().to_string()));
+
+        // Missing executable produces helpful global-settings guidance
+        let missing_err = resolve_editor_command("C:\\NoSuchDir\\NoSuchIde.exe", &proj_dir, &env)
+            .unwrap_err();
+        assert!(missing_err.contains("全局设置"));
+        assert!(missing_err.contains("NoSuchIde.exe"));
+    }
+
+    #[test]
+    fn test_antigravity_desktop_rejection_and_cli_to_gui_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Standalone Antigravity desktop client (has resources/app.asar, no resources/app/product.json)
+        let desktop_dir = dir.path().join("antigravity");
+        std::fs::create_dir_all(desktop_dir.join("resources").join("bin")).unwrap();
+        let desktop_exe = desktop_dir.join("Antigravity.exe");
+        std::fs::write(&desktop_exe, b"stub").unwrap();
+        std::fs::write(desktop_dir.join("resources").join("app.asar"), b"stub").unwrap();
+        assert!(is_non_ide_antigravity_desktop(&desktop_exe));
+
+        let proj_dir = dir.path().join("web-app");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let err = resolve_editor_command(&desktop_exe.to_string_lossy(), &proj_dir, &WinEnvMap::new())
+            .unwrap_err();
+        assert!(err.contains("Antigravity 桌面客户端"));
+        assert!(err.contains("Antigravity IDE"));
+
+        // 2. Real Antigravity IDE (`bin/antigravity-ide.cmd` resolves up to `Antigravity IDE.exe`)
+        let ide_dir = dir.path().join("Antigravity IDE");
+        std::fs::create_dir_all(ide_dir.join("bin")).unwrap();
+        std::fs::create_dir_all(ide_dir.join("resources").join("app")).unwrap();
+        let ide_exe = ide_dir.join("Antigravity IDE.exe");
+        let ide_cmd = ide_dir.join("bin").join("antigravity-ide.cmd");
+        std::fs::write(&ide_exe, b"stub").unwrap();
+        std::fs::write(&ide_cmd, b"@echo off").unwrap();
+        std::fs::write(ide_dir.join("resources").join("app").join("product.json"), b"{}").unwrap();
+        assert!(!is_non_ide_antigravity_desktop(&ide_exe));
+        assert_eq!(
+            resolve_gui_exe_from_cli_script(&ide_cmd, &["Antigravity IDE.exe"]),
+            Some(ide_exe)
+        );
+
+        // 3. Cursor CLI (`resources/app/bin/cursor.cmd` resolves 3 levels up to `Cursor.exe`)
+        let cursor_dir = dir.path().join("cursor");
+        std::fs::create_dir_all(cursor_dir.join("resources").join("app").join("bin")).unwrap();
+        let cursor_exe = cursor_dir.join("Cursor.exe");
+        let cursor_cmd = cursor_dir.join("resources").join("app").join("bin").join("cursor.cmd");
+        std::fs::write(&cursor_exe, b"stub").unwrap();
+        std::fs::write(&cursor_cmd, b"@echo off").unwrap();
+        assert_eq!(
+            resolve_gui_exe_from_cli_script(&cursor_cmd, &["Cursor.exe"]),
+            Some(cursor_exe)
+        );
+
+        // 4. Case-insensitive env removal strips ELECTRON_RUN_AS_NODE
+        let mut env = WinEnvMap::new();
+        env.insert("electron_run_as_node".into(), "1".into());
+        assert_eq!(env.remove("ELECTRON_RUN_AS_NODE").as_deref(), Some("1"));
+        assert!(env.get("ELECTRON_RUN_AS_NODE").is_none());
+    }
+}

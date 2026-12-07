@@ -1,0 +1,902 @@
+import {
+  api,
+  type AppSettings,
+  type DetectedIde,
+  type ProjectConfig,
+  type ProjectGroup,
+  type ScannedProject,
+  type StopCommand,
+} from "../api/tauri";
+import { store } from "../store";
+import {
+  byId,
+  createEl,
+  formatArgsString,
+  genId,
+  parseArgsString,
+  showToast,
+} from "../utils/dom";
+
+export class ModalManager {
+  private dialog = byId<HTMLDialogElement>("modal-dialog");
+
+  constructor() {
+    this.dialog.addEventListener("click", (ev) => {
+      if (ev.target === this.dialog) {
+        this.close();
+      }
+    });
+  }
+
+  close(): void {
+    if (this.dialog.open) this.dialog.close();
+  }
+
+  openProjectModal(existing?: ProjectConfig): void {
+    const isEdit = Boolean(existing);
+    const initial: ProjectConfig = existing
+      ? structuredCloneSafe(existing)
+      : {
+          id: genId("prj"),
+          name: "",
+          cwd: "",
+          command: "",
+          args: [],
+          stopCommand: null,
+          stopTimeoutMs: 5000,
+          extraPaths: [],
+          env: {},
+          expectedPort: null,
+          autoOpenBrowser: false,
+        };
+
+    const shell = createEl("form", { className: "modal-shell" });
+
+    // Header
+    const header = createEl("div", { className: "modal-header" });
+    header.appendChild(
+      createEl("h2", { className: "modal-title", text: isEdit ? "编辑项目配置" : "添加本地项目" })
+    );
+    const closeBtn = createEl("button", {
+      className: "btn btn-ghost btn-icon",
+      text: "✕",
+      attrs: { type: "button" },
+    });
+    closeBtn.addEventListener("click", () => this.close());
+    header.appendChild(closeBtn);
+
+    const body = createEl("div", { className: "modal-body" });
+
+    // Directory + Auto-Scan
+    const cwdInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { placeholder: "例如 D:\\work\\my-app", required: "true", value: initial.cwd },
+    });
+    const browseBtn = createEl("button", {
+      className: "btn btn-secondary",
+      text: "浏览并探测",
+      attrs: { type: "button" },
+    });
+    const scanBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "重新探测",
+      attrs: { type: "button" },
+    });
+
+    const scanInfo = createEl("div", { className: "field-hint" });
+    const scriptChipsWrap = createEl("div", { className: "script-chips is-hidden" });
+
+    const nameInput = createEl("input", {
+      className: "input",
+      attrs: { placeholder: "例如 admin-web", required: "true", value: initial.name },
+    });
+    const portInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        type: "number",
+        min: "1",
+        max: "65535",
+        placeholder: "如 5173（可选）",
+        value: initial.expectedPort ? String(initial.expectedPort) : "",
+      },
+    });
+    const cmdInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { placeholder: "pnpm / cargo / go / uv / docker", required: "true", value: initial.command },
+    });
+    const argsInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { placeholder: "run dev", value: formatArgsString(initial.args) },
+    });
+    const stopCmdProgramInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        placeholder: "可选，如 docker",
+        value: initial.stopCommand?.program ?? "",
+      },
+    });
+    const stopCmdArgsInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        placeholder: "如 compose stop",
+        value: initial.stopCommand ? formatArgsString(initial.stopCommand.args) : "",
+      },
+    });
+    const stopTimeoutInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        type: "number",
+        min: "500",
+        max: "60000",
+        value: String(initial.stopTimeoutMs || 5000),
+      },
+    });
+    const extraPathsInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        placeholder: "分号分隔，如 C:\\nvm\\v20;D:\\jdk-21\\bin",
+        value: initial.extraPaths.join(";"),
+      },
+    });
+    const envTextarea = createEl("textarea", {
+      className: "textarea textarea-mono",
+      attrs: {
+        rows: "3",
+        placeholder: "每行一条 KEY=VALUE，支持 %VAR% 引用注册表环境变量",
+      },
+    });
+    envTextarea.value = Object.entries(initial.env)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n");
+
+    const autoOpenCheck = createEl("input", { attrs: { type: "checkbox" } });
+    autoOpenCheck.checked = initial.autoOpenBrowser;
+
+    const applyScanned = (scanned: ScannedProject) => {
+      if (!nameInput.value.trim() || !isEdit) nameInput.value = scanned.name;
+      cwdInput.value = scanned.cwd;
+      if (scanned.command) cmdInput.value = scanned.command;
+      argsInput.value = formatArgsString(scanned.args);
+      portInput.value = scanned.expectedPort ? String(scanned.expectedPort) : "";
+      if (scanned.stopCommand) {
+        stopCmdProgramInput.value = scanned.stopCommand.program;
+        stopCmdArgsInput.value = formatArgsString(scanned.stopCommand.args);
+      }
+
+      const mgr = scanned.detectedManager ? ` · 包管理/运行时: ${scanned.detectedManager}` : "";
+      scanInfo.textContent = `已识别项目类型: ${scanned.projectType}${mgr}`;
+
+      scriptChipsWrap.replaceChildren();
+      if (scanned.availableScripts.length > 0) {
+        scriptChipsWrap.classList.remove("is-hidden");
+        for (const opt of scanned.availableScripts) {
+          const chip = createEl("button", {
+            className: "script-chip",
+            text: opt.name,
+            attrs: { type: "button", title: opt.preview },
+          });
+          chip.addEventListener("click", () => {
+            cmdInput.value = opt.command;
+            argsInput.value = formatArgsString(opt.args);
+            scriptChipsWrap
+              .querySelectorAll(".script-chip")
+              .forEach((c) => c.classList.remove("is-active"));
+            chip.classList.add("is-active");
+          });
+          scriptChipsWrap.appendChild(chip);
+        }
+      } else {
+        scriptChipsWrap.classList.add("is-hidden");
+      }
+    };
+
+    const runScan = async (dirPath: string) => {
+      if (!dirPath.trim()) return;
+      try {
+        const scanned = await api.scanProjectDir(dirPath.trim());
+        applyScanned(scanned);
+      } catch (err) {
+        showToast({ kind: "error", title: "探测目录失败", message: String(err) });
+      }
+    };
+
+    browseBtn.addEventListener("click", async () => {
+      const picked = await api.pickDirectory();
+      if (picked) {
+        cwdInput.value = picked;
+        await runScan(picked);
+      }
+    });
+
+    scanBtn.addEventListener("click", () => {
+      void runScan(cwdInput.value);
+    });
+
+    // Assemble form fields
+    const cwdField = createEl("div", { className: "field" });
+    cwdField.appendChild(createEl("label", { className: "field-label", text: "项目根目录" }));
+    const cwdRow = createEl("div", { className: "input-with-btn" });
+    cwdRow.append(cwdInput, browseBtn, scanBtn);
+    cwdField.append(cwdRow, scanInfo, scriptChipsWrap);
+
+    const row1 = createEl("div", { className: "field-row" });
+    row1.append(wrapField("项目名称", nameInput), wrapField("期望端口（用于预检与偏移告警）", portInput));
+
+    const row2 = createEl("div", { className: "field-row" });
+    row2.append(wrapField("启动命令", cmdInput), wrapField("启动参数", argsInput));
+
+    const row3 = createEl("div", { className: "field-row" });
+    row3.append(
+      wrapField("自定义停止命令（如 docker）", stopCmdProgramInput),
+      wrapField("停止命令参数（如 compose stop）", stopCmdArgsInput)
+    );
+
+    const row4 = createEl("div", { className: "field-row" });
+    row4.append(
+      wrapField("优雅停止超时 (ms)", stopTimeoutInput),
+      wrapField("额外 PATH 前置路径（多版本工具）", extraPathsInput)
+    );
+
+    const autoOpenRow = createEl("label", { className: "checkbox-inline" });
+    autoOpenRow.append(autoOpenCheck, createEl("span", { text: "首次启动就绪后自动在浏览器中打开访问地址（重启不重复弹页）" }));
+
+    // Group membership checkboxes
+    const groupChecks = new Map<string, HTMLInputElement>();
+    if (store.config.groups.length > 0) {
+      const grpField = createEl("div", { className: "field" });
+      grpField.appendChild(
+        createEl("label", { className: "field-label", text: "所属工作分组（支持多分组共享同一服务）" })
+      );
+      const list = createEl("div", { className: "checklist" });
+      for (const grp of store.config.groups) {
+        const item = createEl("label", { className: "checklist-item" });
+        const left = createEl("span", { className: "checkbox-inline" });
+        const cb = createEl("input", { attrs: { type: "checkbox" } });
+        cb.checked = grp.projectIds.includes(initial.id);
+        groupChecks.set(grp.id, cb);
+        left.append(cb, createEl("span", { text: grp.name }));
+        item.appendChild(left);
+        list.appendChild(item);
+      }
+      grpField.appendChild(list);
+      body.append(cwdField, row1, row2, row3, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow, grpField);
+    } else {
+      body.append(cwdField, row1, row2, row3, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow);
+    }
+
+    // Footer
+    const footer = createEl("div", { className: "modal-footer" });
+    const footerLeft = createEl("div");
+    if (isEdit) {
+      const delBtn = createEl("button", {
+        className: "btn btn-danger",
+        text: "删除项目",
+        attrs: { type: "button" },
+      });
+      delBtn.addEventListener("click", async () => {
+        const nextCfg = structuredCloneSafe(store.config);
+        nextCfg.projects = nextCfg.projects.filter((p) => p.id !== initial.id);
+        for (const g of nextCfg.groups) {
+          g.projectIds = g.projectIds.filter((id) => id !== initial.id);
+        }
+        try {
+          await store.saveConfig(nextCfg);
+          this.close();
+          showToast({ kind: "info", title: "已删除项目", message: initial.name }, 2400);
+        } catch (err) {
+          showToast({ kind: "error", title: "删除失败", message: String(err) });
+        }
+      });
+      footerLeft.appendChild(delBtn);
+    }
+
+    const footerRight = createEl("div", { className: "modal-footer-right" });
+    const cancelBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "取消",
+      attrs: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+    const saveBtn = createEl("button", {
+      className: "btn btn-primary",
+      text: isEdit ? "保存修改" : "保存并添加到工作台",
+      attrs: { type: "submit" },
+    });
+    footerRight.append(cancelBtn, saveBtn);
+    footer.append(footerLeft, footerRight);
+
+    shell.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = nameInput.value.trim();
+      const cwd = cwdInput.value.trim();
+      const command = cmdInput.value.trim();
+      if (!name || !cwd || !command) {
+        showToast({ kind: "warn", title: "请填写完整必填项", message: "项目名称、根目录和启动命令不能为空" });
+        return;
+      }
+
+      const parsedPort = portInput.value.trim() ? Number(portInput.value.trim()) : null;
+      const stopProg = stopCmdProgramInput.value.trim();
+      const stopCommand: StopCommand | null = stopProg
+        ? {
+            program: stopProg,
+            args: parseArgsString(stopCmdArgsInput.value),
+            timeoutMs: initial.stopCommand?.timeoutMs ?? 15000,
+          }
+        : null;
+
+      const envMap: Record<string, string> = {};
+      for (const rawLine of envTextarea.value.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq > 0) {
+          envMap[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+        }
+      }
+
+      const nextProject: ProjectConfig = {
+        id: initial.id,
+        name,
+        cwd,
+        command,
+        args: parseArgsString(argsInput.value),
+        stopCommand,
+        stopTimeoutMs: Math.max(500, Number(stopTimeoutInput.value) || 5000),
+        extraPaths: extraPathsInput.value
+          .split(";")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        env: envMap,
+        expectedPort: parsedPort && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : null,
+        autoOpenBrowser: autoOpenCheck.checked,
+      };
+
+      const nextCfg = structuredCloneSafe(store.config);
+      const idx = nextCfg.projects.findIndex((p) => p.id === nextProject.id);
+      if (idx >= 0) {
+        nextCfg.projects[idx] = nextProject;
+      } else {
+        nextCfg.projects.push(nextProject);
+      }
+
+      // Sync group memberships
+      for (const grp of nextCfg.groups) {
+        const cb = groupChecks.get(grp.id);
+        if (!cb) continue;
+        const has = grp.projectIds.includes(nextProject.id);
+        if (cb.checked && !has) {
+          grp.projectIds.push(nextProject.id);
+        } else if (!cb.checked && has) {
+          grp.projectIds = grp.projectIds.filter((id) => id !== nextProject.id);
+        }
+      }
+
+      try {
+        await store.saveConfig(nextCfg);
+        store.setActiveProject(nextProject.id);
+        this.close();
+        showToast({ kind: "success", title: isEdit ? "配置已保存" : "项目已添加", message: name }, 2400);
+      } catch (err) {
+        showToast({ kind: "error", title: "保存配置失败", message: String(err) });
+      }
+    });
+
+    shell.append(header, body, footer);
+    this.dialog.replaceChildren(shell);
+    this.dialog.showModal();
+  }
+
+  openGroupModal(existing?: ProjectGroup): void {
+    const isEdit = Boolean(existing);
+    const initial: ProjectGroup = existing
+      ? structuredCloneSafe(existing)
+      : {
+          id: genId("grp"),
+          name: "",
+          projectIds: [],
+          waitForPortReady: true,
+          readyTimeoutMs: 15000,
+          startupDelayMs: 500,
+        };
+
+    const selectedOrder: string[] = [...initial.projectIds];
+
+    const shell = createEl("form", { className: "modal-shell" });
+    const header = createEl("div", { className: "modal-header" });
+    header.appendChild(
+      createEl("h2", { className: "modal-title", text: isEdit ? "编辑工作分组" : "新建工作分组" })
+    );
+    const closeBtn = createEl("button", {
+      className: "btn btn-ghost btn-icon",
+      text: "✕",
+      attrs: { type: "button" },
+    });
+    closeBtn.addEventListener("click", () => this.close());
+    header.appendChild(closeBtn);
+
+    const body = createEl("div", { className: "modal-body" });
+
+    const nameInput = createEl("input", {
+      className: "input",
+      attrs: { placeholder: "例如 电商全栈联调", required: "true", value: initial.name },
+    });
+
+    const waitReadyCheck = createEl("input", { attrs: { type: "checkbox" } });
+    waitReadyCheck.checked = initial.waitForPortReady;
+
+    const readyTimeoutInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { type: "number", min: "1000", max: "120000", value: String(initial.readyTimeoutMs) },
+    });
+    const delayInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { type: "number", min: "0", max: "30000", value: String(initial.startupDelayMs) },
+    });
+
+    const checklistHost = createEl("div", { className: "checklist" });
+    const renderChecklist = () => {
+      const frag = document.createDocumentFragment();
+      // Render selected projects in exact orchestration order first, then unselected projects
+      const selectedProjects = selectedOrder
+        .map((id) => store.getProject(id))
+        .filter((p): p is ProjectConfig => Boolean(p));
+      const unselectedProjects = store.config.projects.filter(
+        (p) => !selectedOrder.includes(p.id)
+      );
+
+      for (let i = 0; i < selectedProjects.length; i++) {
+        const proj = selectedProjects[i];
+        const row = createEl("div", { className: "checklist-item" });
+        const left = createEl("label", { className: "checkbox-inline" });
+        const cb = createEl("input", { attrs: { type: "checkbox", checked: "true" } });
+        cb.addEventListener("change", () => {
+          const idx = selectedOrder.indexOf(proj.id);
+          if (idx >= 0) selectedOrder.splice(idx, 1);
+          renderChecklist();
+        });
+        left.append(
+          cb,
+          createEl("span", { text: `${i + 1}. ${proj.name}` }),
+          proj.expectedPort
+            ? createEl("span", { className: "field-hint", text: `(:${proj.expectedPort})` })
+            : createEl("span")
+        );
+
+        const moveWrap = createEl("div", { className: "group-actions" });
+        const upBtn = createEl("button", {
+          className: "btn btn-ghost btn-icon",
+          text: "↑",
+          attrs: { type: "button", title: "上移启动顺序" },
+        });
+        upBtn.disabled = i === 0;
+        upBtn.addEventListener("click", () => {
+          [selectedOrder[i - 1], selectedOrder[i]] = [selectedOrder[i], selectedOrder[i - 1]];
+          renderChecklist();
+        });
+        const downBtn = createEl("button", {
+          className: "btn btn-ghost btn-icon",
+          text: "↓",
+          attrs: { type: "button", title: "下移启动顺序" },
+        });
+        downBtn.disabled = i === selectedProjects.length - 1;
+        downBtn.addEventListener("click", () => {
+          [selectedOrder[i + 1], selectedOrder[i]] = [selectedOrder[i], selectedOrder[i + 1]];
+          renderChecklist();
+        });
+        moveWrap.append(upBtn, downBtn);
+        row.append(left, moveWrap);
+        frag.appendChild(row);
+      }
+
+      for (const proj of unselectedProjects) {
+        const row = createEl("div", { className: "checklist-item" });
+        const left = createEl("label", { className: "checkbox-inline" });
+        const cb = createEl("input", { attrs: { type: "checkbox" } });
+        cb.addEventListener("change", () => {
+          selectedOrder.push(proj.id);
+          renderChecklist();
+        });
+        left.append(cb, createEl("span", { text: proj.name }));
+        row.appendChild(left);
+        frag.appendChild(row);
+      }
+
+      if (store.config.projects.length === 0) {
+        frag.appendChild(
+          createEl("div", { className: "field-hint", text: "请先添加项目后再编排工作分组" })
+        );
+      }
+
+      checklistHost.replaceChildren(frag);
+    };
+    renderChecklist();
+
+    const waitLabel = createEl("label", { className: "checkbox-inline" });
+    waitLabel.append(
+      waitReadyCheck,
+      createEl("span", {
+        text: "启用端口就绪触发（后端端口 LISTEN 后立即拉起前端，无期望端口自动回退延时）",
+      })
+    );
+
+    const rowTiming = createEl("div", { className: "field-row" });
+    rowTiming.append(
+      wrapField("端口就绪超时兜底 (ms)", readyTimeoutInput),
+      wrapField("无端口服务启动间隔 (ms)", delayInput)
+    );
+
+    const membersField = createEl("div", { className: "field" });
+    membersField.append(
+      createEl("label", {
+        className: "field-label",
+        text: "组内项目及启动顺序（全停时自动按逆序关停，且保护其他活跃分组共享服务）",
+      }),
+      checklistHost
+    );
+
+    body.append(wrapField("分组名称", nameInput), membersField, waitLabel, rowTiming);
+
+    const footer = createEl("div", { className: "modal-footer" });
+    const footerLeft = createEl("div");
+    if (isEdit) {
+      const delBtn = createEl("button", {
+        className: "btn btn-danger",
+        text: "删除分组",
+        attrs: { type: "button" },
+      });
+      delBtn.addEventListener("click", async () => {
+        const nextCfg = structuredCloneSafe(store.config);
+        nextCfg.groups = nextCfg.groups.filter((g) => g.id !== initial.id);
+        await store.saveConfig(nextCfg);
+        this.close();
+      });
+      footerLeft.appendChild(delBtn);
+    }
+
+    const footerRight = createEl("div", { className: "modal-footer-right" });
+    const cancelBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "取消",
+      attrs: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+    const saveBtn = createEl("button", {
+      className: "btn btn-primary",
+      text: "保存分组",
+      attrs: { type: "submit" },
+    });
+    footerRight.append(cancelBtn, saveBtn);
+    footer.append(footerLeft, footerRight);
+
+    shell.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = nameInput.value.trim();
+      if (!name) return;
+
+      const nextGroup: ProjectGroup = {
+        id: initial.id,
+        name,
+        projectIds: [...selectedOrder],
+        waitForPortReady: waitReadyCheck.checked,
+        readyTimeoutMs: Math.max(1000, Number(readyTimeoutInput.value) || 15000),
+        startupDelayMs: Math.max(0, Number(delayInput.value) || 500),
+      };
+
+      const nextCfg = structuredCloneSafe(store.config);
+      const idx = nextCfg.groups.findIndex((g) => g.id === nextGroup.id);
+      if (idx >= 0) nextCfg.groups[idx] = nextGroup;
+      else nextCfg.groups.push(nextGroup);
+
+      try {
+        await store.saveConfig(nextCfg);
+        this.close();
+        showToast({ kind: "success", title: "分组已保存", message: name }, 2200);
+      } catch (err) {
+        showToast({ kind: "error", title: "保存分组失败", message: String(err) });
+      }
+    });
+
+    shell.append(header, body, footer);
+    this.dialog.replaceChildren(shell);
+    this.dialog.showModal();
+  }
+
+  openSettingsModal(): void {
+    const s = structuredCloneSafe(store.config.settings);
+
+    const shell = createEl("form", { className: "modal-shell" });
+    const header = createEl("div", { className: "modal-header" });
+    header.appendChild(createEl("h2", { className: "modal-title", text: "DevDeck 全局设置" }));
+    const closeBtn = createEl("button", {
+      className: "btn btn-ghost btn-icon",
+      text: "✕",
+      attrs: { type: "button" },
+    });
+    closeBtn.addEventListener("click", () => this.close());
+    header.appendChild(closeBtn);
+
+    const body = createEl("div", { className: "modal-body" });
+
+    const editorInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        placeholder: "例如 C:\\Program Files\\Microsoft VS Code\\Code.exe 或 code",
+        value: s.defaultEditor,
+        autocomplete: "off",
+        spellcheck: "false",
+      },
+    });
+    const browseEditorBtn = createEl("button", {
+      className: "btn btn-secondary",
+      text: "浏览选择",
+      attrs: { type: "button", title: "选择本机 IDE 的 .exe / .cmd 可执行文件" },
+    });
+    const detectEditorBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "探测本机",
+      attrs: { type: "button", title: "自动扫描本机已安装的常用 IDE 路径" },
+    });
+
+    const editorHint = createEl("div", {
+      className: "field-hint",
+      text: "支持直接选择/粘贴 IDE 可执行文件完整地址（.exe / .cmd）或填写 PATH 命令；全部项目的「IDE 打开」均使用此全局配置。",
+    });
+    const editorPresets = createEl("div", { className: "script-chips" });
+
+    const fallbackPresets: Array<[string, string]> = [
+      ["VS Code", "code"],
+      ["Cursor", "cursor"],
+      ["WebStorm", "webstorm"],
+      ["IntelliJ IDEA", "idea"],
+    ];
+
+    const syncEditorChipHighlight = () => {
+      const current = normalizeEditorAddress(editorInput.value).toLowerCase();
+      editorPresets.querySelectorAll<HTMLButtonElement>(".script-chip").forEach((chip) => {
+        const val = (chip.dataset.editorValue ?? "").trim().toLowerCase();
+        chip.classList.toggle("is-active", Boolean(current) && val === current);
+      });
+    };
+
+    const renderEditorChips = (detected: DetectedIde[]) => {
+      const frag = document.createDocumentFragment();
+      const detectedNames = new Set<string>();
+
+      for (const ide of detected) {
+        detectedNames.add(ide.name.toLowerCase());
+        const chip = createEl("button", {
+          className: "script-chip",
+          text: `✓ ${ide.name}`,
+          attrs: {
+            type: "button",
+            title: ide.path,
+            "data-editor-value": ide.path,
+          },
+        });
+        chip.addEventListener("click", () => {
+          editorInput.value = ide.path;
+          syncEditorChipHighlight();
+        });
+        frag.appendChild(chip);
+      }
+
+      for (const [label, cmd] of fallbackPresets) {
+        if (detectedNames.has(label.toLowerCase())) continue;
+        const chip = createEl("button", {
+          className: "script-chip",
+          text: `${label} (${cmd})`,
+          attrs: {
+            type: "button",
+            title: `使用 PATH 命令 ${cmd}`,
+            "data-editor-value": cmd,
+          },
+        });
+        chip.addEventListener("click", () => {
+          editorInput.value = cmd;
+          syncEditorChipHighlight();
+        });
+        frag.appendChild(chip);
+      }
+
+      editorPresets.replaceChildren(frag);
+      syncEditorChipHighlight();
+    };
+
+    renderEditorChips([]);
+
+    editorInput.addEventListener("input", syncEditorChipHighlight);
+
+    browseEditorBtn.addEventListener("click", async () => {
+      try {
+        const picked = await api.pickExecutable(normalizeEditorAddress(editorInput.value));
+        if (picked) {
+          editorInput.value = picked;
+          syncEditorChipHighlight();
+        }
+      } catch (err) {
+        showToast({ kind: "error", title: "选择 IDE 路径失败", message: String(err) });
+      }
+    });
+
+    const runDetectIdes = async (showFeedback: boolean) => {
+      detectEditorBtn.disabled = true;
+      try {
+        const detected = await api.detectInstalledIdes();
+        renderEditorChips(detected);
+        if (detected.length > 0) {
+          editorHint.textContent = `已在本机探测到 ${detected.length} 个 IDE，点击下方标签可一键填入实际地址（也可手动浏览选择任意 .exe / .cmd）。`;
+        } else if (showFeedback) {
+          editorHint.textContent = "未在常见安装目录探测到 IDE，请点击「浏览选择」手动指定可执行文件地址。";
+        }
+      } catch (err) {
+        if (showFeedback) {
+          showToast({ kind: "error", title: "探测本机 IDE 失败", message: String(err) });
+        }
+      } finally {
+        detectEditorBtn.disabled = false;
+      }
+    };
+
+    detectEditorBtn.addEventListener("click", () => {
+      void runDetectIdes(true);
+    });
+    void runDetectIdes(false);
+
+    const editorField = createEl("div", { className: "field" });
+    editorField.appendChild(
+      createEl("label", {
+        className: "field-label",
+        text: "默认 IDE 地址（全局生效 · 自动无黑框调用 .exe / .cmd）",
+      })
+    );
+    const editorRow = createEl("div", { className: "input-with-btn" });
+    editorRow.append(editorInput, browseEditorBtn, detectEditorBtn);
+    editorField.append(editorRow, editorHint, editorPresets);
+
+    const openEditorAsAdmin = makeSettingsToggle(
+      "以系统管理员权限打开 IDE（UAC 提权）",
+      "通过 Windows 标准 runas 提权启动 IDE；若当前已有普通权限 IDE 窗口在运行，关闭后重新打开即可生效",
+      s.openEditorAsAdmin ?? true
+    );
+
+    const minimizeTray = makeSettingsToggle(
+      "关闭窗口时最小化到系统托盘",
+      "保持所有受管前后端服务在后台继续运转，左键单击托盘秒级唤醒",
+      s.minimizeToTray
+    );
+    const releaseWebview = makeSettingsToggle(
+      "托盘驻留时销毁释放 WebView2（< 10MB 极致内存）",
+      "关闭窗口直接卸载 msedgewebview2.exe，唤醒时 < 80ms 无损恢复状态与日志",
+      s.releaseWebviewOnTray
+    );
+    const injectEnv = makeSettingsToggle(
+      "自动注入全栈彩色与 UTF-8 环境变量",
+      "自动注入 FORCE_COLOR / CLICOLOR_FORCE / SPRING_OUTPUT_ANSI_ENABLED / PYTHONUTF8 / PYTHONUNBUFFERED",
+      s.injectFullstackEnv
+    );
+    const autoStart = makeSettingsToggle(
+      "Windows 开机自启（静默直入托盘模式）",
+      "启动时附带 --minimized 跳过初始化 WebView2，直接以 < 10MB 常驻托盘",
+      s.autoStartOnBoot
+    );
+
+    const maxLinesInput = createEl("input", {
+      className: "input input-mono",
+      attrs: { type: "number", min: "100", max: "50000", value: String(s.maxLogLines) },
+    });
+    const maxBytesMbInput = createEl("input", {
+      className: "input input-mono",
+      attrs: {
+        type: "number",
+        min: "0.25",
+        max: "32",
+        step: "0.25",
+        value: String(Number((s.maxLogBytesPerProject / (1024 * 1024)).toFixed(2))),
+      },
+    });
+    const limitsRow = createEl("div", { className: "field-row" });
+    limitsRow.append(
+      wrapField("单项目日志最大保留行数", maxLinesInput),
+      wrapField("单项目日志总内存硬上限 (MB)", maxBytesMbInput)
+    );
+
+    body.append(
+      editorField,
+      openEditorAsAdmin.row,
+      minimizeTray.row,
+      releaseWebview.row,
+      injectEnv.row,
+      autoStart.row,
+      limitsRow
+    );
+
+    const footer = createEl("div", { className: "modal-footer" });
+    footer.appendChild(createEl("span", { className: "field-hint", text: "配置采用临时文件 + sync_all + 原子替换落盘" }));
+    const footerRight = createEl("div", { className: "modal-footer-right" });
+    const cancelBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "取消",
+      attrs: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+    const saveBtn = createEl("button", {
+      className: "btn btn-primary",
+      text: "保存设置",
+      attrs: { type: "submit" },
+    });
+    footerRight.append(cancelBtn, saveBtn);
+    footer.appendChild(footerRight);
+
+    shell.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const nextSettings: AppSettings = {
+        defaultEditor: normalizeEditorAddress(editorInput.value) || "code",
+        openEditorAsAdmin: openEditorAsAdmin.input.checked,
+        minimizeToTray: minimizeTray.input.checked,
+        releaseWebviewOnTray: releaseWebview.input.checked,
+        injectFullstackEnv: injectEnv.input.checked,
+        autoStartOnBoot: autoStart.input.checked,
+        maxLogLines: Math.max(100, Number(maxLinesInput.value) || 3000),
+        maxLogBytesPerProject: Math.max(
+          65536,
+          Math.round((Number(maxBytesMbInput.value) || 1) * 1024 * 1024)
+        ),
+      };
+
+      const nextCfg = structuredCloneSafe(store.config);
+      nextCfg.settings = nextSettings;
+      try {
+        await store.saveConfig(nextCfg);
+        this.close();
+        showToast({ kind: "success", title: "设置已生效", message: "" }, 2200);
+      } catch (err) {
+        showToast({ kind: "error", title: "保存设置失败", message: String(err) });
+      }
+    });
+
+    shell.append(header, body, footer);
+    this.dialog.replaceChildren(shell);
+    this.dialog.showModal();
+  }
+}
+
+function wrapField(label: string, control: HTMLElement): HTMLElement {
+  const wrap = createEl("div", { className: "field" });
+  wrap.appendChild(createEl("label", { className: "field-label", text: label }));
+  wrap.appendChild(control);
+  return wrap;
+}
+
+function makeSettingsToggle(
+  title: string,
+  desc: string,
+  checked: boolean
+): { row: HTMLElement; input: HTMLInputElement } {
+  const row = createEl("label", { className: "settings-toggle" });
+  const textWrap = createEl("div");
+  textWrap.append(
+    createEl("div", { className: "settings-toggle-title", text: title }),
+    createEl("div", { className: "settings-toggle-desc", text: desc })
+  );
+  const input = createEl("input", { attrs: { type: "checkbox" } });
+  input.checked = checked;
+  row.append(textWrap, input);
+  return { row, input };
+}
+
+function normalizeEditorAddress(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"') && !trimmed.slice(1, -1).includes('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'") && !trimmed.slice(1, -1).includes("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function structuredCloneSafe<T>(val: T): T {
+  return JSON.parse(JSON.stringify(val)) as T;
+}

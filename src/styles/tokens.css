@@ -1,0 +1,90 @@
+:root {
+  color-scheme: dark;
+
+  /* 3A · Aurora Frosted Glass (Studio Dark / 克制纯黑微光) */
+  --bg-void: #0a0c11;
+  --bg-backdrop:
+    radial-gradient(55% 40% at 20% 0%, rgba(124, 155, 255, 0.14) 0%, transparent 70%),
+    radial-gradient(45% 40% at 85% 100%, rgba(52, 211, 153, 0.08) 0%, transparent 70%),
+    linear-gradient(180deg, #0a0c11 0%, #0d0f16 100%);
+
+  /* Translucent Layered Surfaces (Zero-Jank GPU Composited) */
+  --bg-panel: rgba(14, 19, 32, 0.76);
+  --bg-elevated: rgba(26, 35, 58, 0.78);
+  --bg-console: rgba(8, 11, 20, 0.80);
+  --bg-hover: rgba(255, 255, 255, 0.075);
+  --bg-active: rgba(124, 155, 255, 0.17);
+  --bg-input: rgba(6, 9, 18, 0.64);
+  --bg-statusbar: rgba(9, 12, 22, 0.84);
+  --bg-overlay: rgba(15, 20, 34, 0.96);
+  --bg-table-head: rgba(11, 15, 26, 0.96);
+
+  /* Specular Borders & Glass Depth */
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.20);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --shadow-glass: 0 10px 30px rgba(0, 0, 0, 0.28);
+  --shadow-overlay: 0 22px 56px rgba(0, 0, 0, 0.62);
+
+  /* Typography Ink */
+  --text-primary: #f1f5ff;
+  --text-secondary: #a5b4d0;
+  --text-muted: #6c7c9c;
+
+  /* Primary Accent (Luminous Iris -> Sky) */
+  --accent-primary: #7ca4ff;
+  --accent-primary-2: #38bdf8;
+  --accent-primary-fg: #061024;
+  --accent-primary-dim: rgba(124, 164, 255, 0.18);
+  --accent-primary-border: rgba(124, 164, 255, 0.45);
+
+  /* Semantic Status Signals */
+  --accent-signal: #34e6a8;
+  --accent-signal-dim: rgba(52, 230, 168, 0.15);
+  --accent-signal-border: rgba(52, 230, 168, 0.42);
+
+  --accent-cyan: #67d8ff;
+  --accent-cyan-dim: rgba(103, 216, 255, 0.15);
+  --accent-cyan-border: rgba(103, 216, 255, 0.40);
+
+  --signal-amber: #fbbf24;
+  --signal-amber-dim: rgba(251, 191, 36, 0.16);
+  --signal-amber-border: rgba(251, 191, 36, 0.44);
+
+  --signal-crimson: #fb7185;
+  --signal-crimson-dim: rgba(251, 113, 133, 0.16);
+  --signal-crimson-border: rgba(251, 113, 133, 0.44);
+
+  --dot-stopped: #525d73;
+
+  /* Calibrated ANSI 16-Color Terminal Palette */
+  --ansi-0: #64748b;
+  --ansi-1: #fb7185;
+  --ansi-2: #34e6a8;
+  --ansi-3: #fbbf24;
+  --ansi-4: #7ca4ff;
+  --ansi-5: #c49bff;
+  --ansi-6: #67d8ff;
+  --ansi-7: #e2e8f0;
+  --ansi-8: #8091b0;
+  --ansi-9: #fda4af;
+  --ansi-10: #6ee7b7;
+  --ansi-11: #fde68a;
+  --ansi-12: #a5c0ff;
+  --ansi-13: #ddd6fe;
+  --ansi-14: #a5f3fc;
+  --ansi-15: #ffffff;
+
+  /* Typography Families */
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+
+  /* Radii & Layout Rhythm */
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 13px;
+  --shell-pad: 10px;
+  --pane-gap: 10px;
+  --topbar-height: 46px;
+  --statusbar-height: 24px;
+}

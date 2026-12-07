@@ -1,0 +1,579 @@
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal } from "@xterm/xterm";
+import {
+  api,
+  type GitSummary,
+  type ShellInfo,
+  type TerminalHostStatus,
+  type TerminalStreamPayload,
+} from "../api/tauri";
+import { store } from "../store";
+import { byId, copyToClipboard, createEl, showToast } from "../utils/dom";
+
+const XTERM_THEME = {
+  background: "#080b14",
+  foreground: "#f1f5ff",
+  cursor: "#67d8ff",
+  cursorAccent: "#080b14",
+  selectionBackground: "rgba(124, 164, 255, 0.32)",
+  selectionInactiveBackground: "rgba(124, 164, 255, 0.16)",
+  black: "#64748b",
+  red: "#fb7185",
+  green: "#34e6a8",
+  yellow: "#fbbf24",
+  blue: "#7ca4ff",
+  magenta: "#c49bff",
+  cyan: "#67d8ff",
+  white: "#e2e8f0",
+  brightBlack: "#8091b0",
+  brightRed: "#fda4af",
+  brightGreen: "#6ee7b7",
+  brightYellow: "#fde68a",
+  brightBlue: "#a5c0ff",
+  brightMagenta: "#ddd6fe",
+  brightCyan: "#a5f3fc",
+  brightWhite: "#ffffff",
+};
+
+export interface TerminalViewCallbacks {
+  onBranchDetected?: () => void;
+}
+
+export class TerminalView {
+  private paneEl = byId("console-term-pane");
+  private adminBadgeEl = byId("term-admin-badge");
+  private branchBadgeEl = byId("term-git-branch");
+  private cwdEl = byId("term-cwd-text");
+  private shellSelectEl = byId<HTMLSelectElement>("term-shell-select");
+  private clearBtnEl = byId<HTMLButtonElement>("btn-term-clear");
+  private restartBtnEl = byId<HTMLButtonElement>("btn-term-restart");
+  private killBtnEl = byId<HTMLButtonElement>("btn-term-kill");
+
+  private authGateEl = byId("term-auth-gate");
+  private authTitleEl = byId("term-auth-title");
+  private authDescEl = byId("term-auth-desc");
+  private authErrEl = byId("term-auth-error");
+  private authBtnEl = byId<HTMLButtonElement>("btn-term-authorize");
+  private xtermWrapEl = byId("term-xterm-wrap");
+  private xtermHostEl = byId("term-xterm-host");
+  private statusbarCmdEl = byId("statusbar-cmd-preview");
+
+  private callbacks: TerminalViewCallbacks;
+  private term: Terminal | null = null;
+  private fitAddon: FitAddon | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeRafId: number | null = null;
+
+  private hostStatus: TerminalHostStatus | null = null;
+  private attachedProjectId: string | null = null;
+  private sessionRunning = false;
+  private starting = false;
+  private attachSeq = 0;
+  private branchReqSeq = 0;
+  private branchRefreshTimerId: number | null = null;
+  private lastKnownBranchKey = "";
+  private syncQueued = false;
+
+  constructor(callbacks: TerminalViewCallbacks = {}) {
+    this.callbacks = callbacks;
+    this.bindControls();
+
+    store.onSelection(() => {
+      this.scheduleSync();
+    });
+    store.onTab(() => {
+      this.scheduleSync();
+    });
+    store.onSubTab(() => {
+      this.scheduleSync();
+    });
+  }
+
+  private scheduleSync(): void {
+    this.paneEl.classList.toggle("is-hidden", store.uiState.consoleSubTab !== "terminal");
+    if (this.syncQueued) return;
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      this.syncQueued = false;
+      void this.syncForCurrentView(false);
+    });
+  }
+
+  private bindControls(): void {
+    this.authBtnEl.addEventListener("click", () => {
+      void this.startOrAttachActiveProject(false, true);
+    });
+
+    this.shellSelectEl.addEventListener("change", () => {
+      const nextShell = this.shellSelectEl.value || "powershell";
+      store.setTerminalShell(nextShell);
+      if (this.hostStatus?.elevatedReady && store.uiState.activeProjectId) {
+        void this.startOrAttachActiveProject(true, true);
+      }
+    });
+
+    this.clearBtnEl.addEventListener("click", () => {
+      this.term?.clear();
+      this.term?.focus();
+    });
+
+    this.restartBtnEl.addEventListener("click", () => {
+      void this.startOrAttachActiveProject(true, true);
+    });
+
+    this.killBtnEl.addEventListener("click", async () => {
+      const pid = store.uiState.activeProjectId;
+      if (!pid) return;
+      try {
+        await api.killTerminal(pid);
+        this.sessionRunning = false;
+        this.syncActionButtons();
+        this.term?.writeln("\r\n\x1b[38;2;251;113;133m[已手动停止管理员终端会话，点击右上角「↻ 重启」可重新拉起]\x1b[0m");
+      } catch (err) {
+        showToast({ kind: "error", title: "停止终端失败", message: String(err) });
+      }
+    });
+
+    // Right-click Windows Terminal ergonomics: copy if selected, else paste
+    this.xtermHostEl.addEventListener("contextmenu", (ev) => {
+      if (!this.term) return;
+      ev.preventDefault();
+      if (this.term.hasSelection()) {
+        const sel = this.term.getSelection();
+        this.term.clearSelection();
+        void copyToClipboard(sel).then((ok) => {
+          if (ok) showToast({ kind: "success", title: "已复制终端文本", message: "" }, 1400);
+        });
+      } else {
+        void this.pasteClipboardIntoTerminal();
+      }
+    });
+  }
+
+  private ensureXtermInitialized(): Terminal {
+    if (this.term) {
+      return this.term;
+    }
+
+    const term = new Terminal({
+      fontFamily: '"Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace',
+      fontSize: 13,
+      lineHeight: 1.32,
+      letterSpacing: 0,
+      cursorBlink: true,
+      cursorStyle: "bar",
+      scrollback: 5000,
+      allowProposedApi: false,
+      theme: XTERM_THEME,
+    });
+
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(this.xtermHostEl);
+
+    // Register OSC 633 shell-integration handler emitted by PowerShell prompt:
+    // `\x1b]633;DevDeckGit=<branch>|<dirty>|<cwd>\x07`
+    term.parser.registerOscHandler(633, (data: string) => {
+      if (data.startsWith("DevDeckGit=")) {
+        const payload = data.slice("DevDeckGit=".length);
+        const parts = payload.split("|");
+        const branch = (parts[0] ?? "").trim();
+        const dirty = (parts[1] ?? "").trim() === "*";
+        const cwd = parts.slice(2).join("|").trim();
+        this.applyLiveBranchDisplay(branch || null, dirty);
+        if (cwd) {
+          this.cwdEl.textContent = cwd;
+          this.cwdEl.title = cwd;
+        }
+        const key = `${branch}|${dirty ? "1" : "0"}`;
+        if (key !== this.lastKnownBranchKey) {
+          this.lastKnownBranchKey = key;
+          this.callbacks.onBranchDetected?.();
+        }
+      }
+      return true;
+    });
+
+    // Forward interactive keystrokes to the elevated ConPTY backend
+    term.onData((data) => {
+      const pid = this.attachedProjectId;
+      if (!pid || !this.sessionRunning) return;
+      void api.writeTerminalInput(pid, data).catch(() => {});
+
+      // For CMD / Git Bash (without OSC 633), refresh live Git branch shortly after Enter
+      if (data.includes("\r") || data.includes("\n")) {
+        this.scheduleBranchProbe(550);
+      }
+    });
+
+    // Windows-friendly Ctrl+C (copy if selection, else SIGINT) & Ctrl+V paste
+    term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
+      if (ev.type !== "keydown") return true;
+      const key = ev.key.toLowerCase();
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "c") {
+        if (term.hasSelection()) {
+          const sel = term.getSelection();
+          term.clearSelection();
+          void copyToClipboard(sel);
+          return false;
+        }
+        return true;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "v") {
+        void this.pasteClipboardIntoTerminal();
+        return false;
+      }
+      return true;
+    });
+
+    // ResizeObserver automatically reflows xterm + ConPTY when window or pane resizes
+    const ro = new ResizeObserver(() => {
+      if (store.uiState.activeTab !== "workspace" || store.uiState.consoleSubTab !== "terminal") {
+        return;
+      }
+      if (this.resizeRafId !== null) return;
+      this.resizeRafId = window.requestAnimationFrame(() => {
+        this.resizeRafId = null;
+        this.fitAndSyncPtySize();
+      });
+    });
+    ro.observe(this.xtermHostEl);
+
+    this.term = term;
+    this.fitAddon = fitAddon;
+    this.resizeObserver = ro;
+    return term;
+  }
+
+  private async pasteClipboardIntoTerminal(): Promise<void> {
+    if (!this.term || !this.attachedProjectId || !this.sessionRunning) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        this.term.paste(text);
+      }
+    } catch {
+      // Clipboard API may be unavailable if unfocused
+    }
+  }
+
+  private fitAndSyncPtySize(): { cols: number; rows: number } {
+    if (!this.term || !this.fitAddon) {
+      return { cols: 110, rows: 28 };
+    }
+    try {
+      this.fitAddon.fit();
+    } catch {
+      // Ignore transient zero-rect layout while hidden
+    }
+    const cols = Math.max(24, this.term.cols || 110);
+    const rows = Math.max(8, this.term.rows || 28);
+    if (this.attachedProjectId && this.sessionRunning) {
+      void api.resizeTerminal(this.attachedProjectId, cols, rows).catch(() => {});
+    }
+    return { cols, rows };
+  }
+
+  refreshOnWakeOrFocus(): void {
+    if (store.uiState.activeTab !== "workspace" || store.uiState.consoleSubTab !== "terminal") {
+      return;
+    }
+    void this.probeProjectGitBranch();
+    if (this.attachedProjectId && this.sessionRunning) {
+      window.requestAnimationFrame(() => {
+        this.fitAndSyncPtySize();
+      });
+    }
+  }
+
+  private async syncForCurrentView(allowUacPrompt: boolean): Promise<void> {
+    const isVisible =
+      store.uiState.activeTab === "workspace" &&
+      store.uiState.consoleSubTab === "terminal" &&
+      Boolean(store.uiState.activeProjectId);
+
+    this.paneEl.classList.toggle("is-hidden", store.uiState.consoleSubTab !== "terminal");
+
+    if (!isVisible) {
+      if (this.attachedProjectId !== null) {
+        this.attachedProjectId = null;
+        await api.detachTerminalStream().catch(() => {});
+      }
+      return;
+    }
+
+    const project = store.getActiveProject();
+    if (!project) return;
+
+    this.statusbarCmdEl.textContent =
+      "管理员交互终端 · Ctrl+C 复制选中/中断命令 · Ctrl+V 粘贴 · 右键快速复制粘贴";
+    this.cwdEl.textContent = project.cwd;
+    this.cwdEl.title = project.cwd;
+    this.lastKnownBranchKey = "";
+
+    // Load live git branch immediately for the terminal header
+    void this.probeProjectGitBranch();
+
+    // Query elevated host status & available shells
+    try {
+      const status = await api.getTerminalHostStatus(project.id);
+      this.hostStatus = status;
+      this.populateShellOptions(status.availableShells);
+      this.syncAdminBadge(status);
+
+      if (status.elevatedReady) {
+        // Host is already Administrator (either DevDeck runs as Admin or single UAC already approved)
+        await this.startOrAttachActiveProject(false, false);
+      } else if (allowUacPrompt) {
+        await this.startOrAttachActiveProject(false, true);
+      } else {
+        this.showAuthGate(null);
+      }
+    } catch (err) {
+      this.showAuthGate(`检测管理员终端环境失败: ${String(err)}`);
+    }
+  }
+
+  private populateShellOptions(shells: ShellInfo[]): void {
+    if (!shells.length) return;
+    const desired = store.uiState.terminalShell || "powershell";
+    const frag = document.createDocumentFragment();
+    let hasDesired = false;
+    for (const s of shells) {
+      if (s.id === desired) hasDesired = true;
+      frag.appendChild(
+        createEl("option", {
+          text: s.label,
+          attrs: { value: s.id },
+        })
+      );
+    }
+    this.shellSelectEl.replaceChildren(frag);
+    this.shellSelectEl.value = hasDesired ? desired : shells[0].id;
+  }
+
+  private syncAdminBadge(status: TerminalHostStatus | null): void {
+    if (status?.elevatedReady) {
+      this.adminBadgeEl.textContent = "🛡 管理员";
+      this.adminBadgeEl.classList.add("is-elevated");
+      this.adminBadgeEl.title = status.processElevated
+        ? "当前 DevDeck 以管理员运行，终端已具备完整管理员权限"
+        : "已通过 Windows UAC 授权的隔离管理员终端宿主运行";
+    } else {
+      this.adminBadgeEl.textContent = "🛡 待授权管理员";
+      this.adminBadgeEl.classList.remove("is-elevated");
+      this.adminBadgeEl.title = "终端强制要求管理员权限，点击下方授权按钮通过 UAC 启动";
+    }
+  }
+
+  private showAuthGate(errorMessage: string | null): void {
+    this.authGateEl.classList.remove("is-hidden");
+    this.xtermWrapEl.classList.add("is-hidden");
+    this.sessionRunning = false;
+    this.syncActionButtons();
+
+    this.authTitleEl.textContent = "启动管理员权限交互终端";
+    this.authDescEl.textContent =
+      "终端强制以 Windows 管理员身份运行。首次开启会弹出一次系统 UAC 授权以启动受保护的隔离终端宿主，本次会话内所有项目共享该权限，退出 DevDeck 时自动关闭。";
+
+    if (errorMessage) {
+      this.authErrEl.textContent = errorMessage;
+      this.authErrEl.classList.remove("is-hidden");
+    } else {
+      this.authErrEl.textContent = "";
+      this.authErrEl.classList.add("is-hidden");
+    }
+  }
+
+  private showTerminalSurface(): void {
+    this.authGateEl.classList.add("is-hidden");
+    this.xtermWrapEl.classList.remove("is-hidden");
+  }
+
+  private syncActionButtons(): void {
+    const ready = Boolean(this.hostStatus?.elevatedReady);
+    this.clearBtnEl.disabled = !ready || !this.term;
+    this.restartBtnEl.disabled = this.starting || !store.uiState.activeProjectId;
+    this.killBtnEl.disabled = !this.sessionRunning;
+  }
+
+  private async startOrAttachActiveProject(
+    forceRestart: boolean,
+    userInitiated: boolean
+  ): Promise<void> {
+    const project = store.getActiveProject();
+    if (!project) return;
+    if (this.starting && !forceRestart) return;
+
+    const seq = ++this.attachSeq;
+    this.starting = true;
+    this.authBtnEl.disabled = true;
+    this.authBtnEl.textContent = userInitiated
+      ? "正在等待 UAC 管理员授权..."
+      : "正在连接管理员终端...";
+    this.syncActionButtons();
+
+    // Ensure xterm is mounted so we can measure exact cols/rows
+    this.showTerminalSurface();
+    const term = this.ensureXtermInitialized();
+    const { cols, rows } = this.fitAndSyncPtySize();
+    const shell = this.shellSelectEl.value || store.uiState.terminalShell || "powershell";
+
+    if (forceRestart || this.attachedProjectId !== project.id) {
+      term.reset();
+    }
+
+    try {
+      const info = await api.startOrAttachTerminal(
+        project.id,
+        shell,
+        cols,
+        rows,
+        forceRestart,
+        (payload) => {
+          if (seq !== this.attachSeq) return;
+          this.handleStreamPayload(payload);
+        }
+      );
+
+      if (seq !== this.attachSeq) return;
+
+      this.attachedProjectId = project.id;
+      this.sessionRunning = info.running;
+      if (this.hostStatus) {
+        this.hostStatus = { ...this.hostStatus, elevatedReady: true };
+      } else {
+        this.hostStatus = {
+          elevatedReady: true,
+          processElevated: false,
+          activeSessionIds: [project.id],
+          availableShells: [],
+        };
+      }
+      this.syncAdminBadge(this.hostStatus);
+      this.shellSelectEl.value = info.shell;
+      this.showTerminalSurface();
+      this.syncActionButtons();
+
+      window.requestAnimationFrame(() => {
+        this.fitAndSyncPtySize();
+        term.focus();
+      });
+    } catch (err) {
+      if (seq !== this.attachSeq) return;
+      const msg = String(err);
+      this.attachedProjectId = null;
+      this.sessionRunning = false;
+      if (!this.hostStatus?.elevatedReady) {
+        this.showAuthGate(msg);
+      } else {
+        showToast({ kind: "error", title: "启动管理员终端失败", message: msg });
+      }
+    } finally {
+      if (seq === this.attachSeq) {
+        this.starting = false;
+        this.authBtnEl.disabled = false;
+        this.authBtnEl.textContent = "🛡 授权并启动管理员终端";
+        this.syncActionButtons();
+      }
+    }
+  }
+
+  private handleStreamPayload(payload: TerminalStreamPayload): void {
+    const term = this.ensureXtermInitialized();
+    switch (payload.type) {
+      case "snapshot":
+        term.reset();
+        if (payload.data) {
+          term.write(payload.data);
+        }
+        this.sessionRunning = payload.running;
+        if (!payload.running && payload.exitCode !== null) {
+          term.writeln(
+            `\r\n\x1b[38;2;251;191;36m[管理员终端已退出，退出码 ${payload.exitCode}，点击「↻ 重启」可重新启动]\x1b[0m`
+          );
+        }
+        this.syncActionButtons();
+        break;
+      case "data":
+        if (payload.data) {
+          term.write(payload.data);
+        }
+        break;
+      case "exited":
+        this.sessionRunning = false;
+        this.syncActionButtons();
+        term.writeln(
+          `\r\n\x1b[38;2;251;191;36m[管理员终端进程已退出${
+            payload.exitCode !== null ? `（退出码 ${payload.exitCode}）` : ""
+          }，点击右上角「↻ 重启」可重新启动]\x1b[0m`
+        );
+        break;
+      case "error":
+        this.sessionRunning = false;
+        this.syncActionButtons();
+        term.writeln(`\r\n\x1b[38;2;251;113;133m[终端错误] ${payload.message}\x1b[0m`);
+        break;
+    }
+  }
+
+  private scheduleBranchProbe(delayMs: number): void {
+    if (this.branchRefreshTimerId !== null) {
+      window.clearTimeout(this.branchRefreshTimerId);
+    }
+    this.branchRefreshTimerId = window.setTimeout(() => {
+      this.branchRefreshTimerId = null;
+      void this.probeProjectGitBranch();
+    }, delayMs);
+  }
+
+  private async probeProjectGitBranch(): Promise<void> {
+    const projectId = store.uiState.activeProjectId;
+    if (!projectId) return;
+    const seq = ++this.branchReqSeq;
+
+    try {
+      const summary: GitSummary = await api.getProjectGitSummary(projectId);
+      if (seq !== this.branchReqSeq || projectId !== store.uiState.activeProjectId) return;
+
+      if (summary.availability === "ok") {
+        const label = summary.detached
+          ? `@${(summary.headOid ?? "detached").slice(0, 7)}`
+          : summary.head ?? "HEAD";
+        const dirty = summary.repoChangedCount > 0;
+        this.applyLiveBranchDisplay(label, dirty);
+        const key = `${label}|${dirty ? "1" : "0"}`;
+        if (this.lastKnownBranchKey && key !== this.lastKnownBranchKey) {
+          this.callbacks.onBranchDetected?.();
+        }
+        this.lastKnownBranchKey = key;
+      } else {
+        this.applyLiveBranchDisplay(null, false);
+      }
+    } catch {
+      // Ignore transient git probe errors
+    }
+  }
+
+  private applyLiveBranchDisplay(branch: string | null, dirty: boolean): void {
+    if (!branch) {
+      this.branchBadgeEl.textContent = "非 Git 目录";
+      this.branchBadgeEl.classList.add("is-muted");
+      this.branchBadgeEl.classList.remove("is-dirty");
+      this.branchBadgeEl.title = "当前目录未检测到 Git 仓库";
+      return;
+    }
+
+    this.branchBadgeEl.textContent = dirty ? `⎇ ${branch} *` : `⎇ ${branch}`;
+    this.branchBadgeEl.classList.remove("is-muted");
+    this.branchBadgeEl.classList.toggle("is-dirty", dirty);
+    this.branchBadgeEl.title = dirty
+      ? `当前分支 ${branch}（存在未提交改动）`
+      : `当前分支 ${branch}（工作区干净）`;
+  }
+
+  dispose(): void {
+    this.resizeObserver?.disconnect();
+    this.term?.dispose();
+  }
+}

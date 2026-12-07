@@ -1,0 +1,387 @@
+import { api, type ProjectConfig, type ProjectGroup, type ProjectRuntimeState } from "../api/tauri";
+import { store } from "../store";
+import { byId, createEl, showToast } from "../utils/dom";
+
+export interface SidebarCallbacks {
+  onEditGroup: (group: ProjectGroup) => void;
+}
+
+export class SidebarView {
+  private listEl: HTMLElement;
+  private filterInput: HTMLInputElement;
+  private callbacks: SidebarCallbacks;
+
+  constructor(callbacks: SidebarCallbacks) {
+    this.callbacks = callbacks;
+    this.listEl = byId("sidebar-list");
+    this.filterInput = byId<HTMLInputElement>("sidebar-filter");
+
+    this.filterInput.addEventListener("input", () => {
+      store.setSidebarQuery(this.filterInput.value);
+    });
+
+    // Event Delegation on sidebar container (no per-card listener leaks)
+    this.listEl.addEventListener("click", (ev) => {
+      void this.handleClick(ev);
+    });
+
+    store.onConfig(() => this.render());
+    store.onSelection(() => this.syncSelectionHighlight());
+    store.onStateChange((state) => this.syncProjectCards(state));
+  }
+
+  render(): void {
+    const { projects, groups } = store.config;
+    const query = store.sidebarQuery;
+    const frag = document.createDocumentFragment();
+
+    const projectMap = new Map<string, ProjectConfig>();
+    for (const p of projects) projectMap.set(p.id, p);
+
+    const groupedProjectIds = new Set<string>();
+
+    // Render defined workspace groups
+    for (const grp of groups) {
+      const memberProjects: ProjectConfig[] = [];
+      for (const pid of grp.projectIds) {
+        const p = projectMap.get(pid);
+        if (p) {
+          groupedProjectIds.add(pid);
+          if (!query || matchesQuery(p, grp.name, query)) {
+            memberProjects.push(p);
+          }
+        }
+      }
+
+      if (query && memberProjects.length === 0 && !grp.name.toLowerCase().includes(query)) {
+        continue;
+      }
+
+      const block = createEl("div", {
+        className: `group-block${store.isGroupCollapsed(grp.id) && !query ? " is-collapsed" : ""}`,
+        attrs: { "data-group-id": grp.id },
+      });
+
+      const header = createEl("div", { className: "group-header" });
+      const toggleBtn = createEl("button", {
+        className: "group-toggle",
+        attrs: { type: "button", "data-action": "toggle-group", "data-group-id": grp.id },
+      });
+      toggleBtn.appendChild(createEl("span", { className: "group-caret", text: "▾" }));
+      toggleBtn.appendChild(createEl("span", { className: "group-name", text: grp.name }));
+      toggleBtn.appendChild(
+        createEl("span", { className: "group-count", text: `(${grp.projectIds.length})` })
+      );
+
+      const actions = createEl("div", { className: "group-actions" });
+      actions.appendChild(
+        createEl("button", {
+          className: "btn btn-ghost btn-icon",
+          text: "▶",
+          attrs: {
+            type: "button",
+            title: `一键全启「${grp.name}」`,
+            "data-action": "start-group",
+            "data-group-id": grp.id,
+          },
+        })
+      );
+      actions.appendChild(
+        createEl("button", {
+          className: "btn btn-ghost btn-icon",
+          text: "■",
+          attrs: {
+            type: "button",
+            title: `逆序优雅全停「${grp.name}」`,
+            "data-action": "stop-group",
+            "data-group-id": grp.id,
+          },
+        })
+      );
+      actions.appendChild(
+        createEl("button", {
+          className: "btn btn-ghost btn-icon",
+          text: "✎",
+          attrs: {
+            type: "button",
+            title: `编辑分组「${grp.name}」`,
+            "data-action": "edit-group",
+            "data-group-id": grp.id,
+          },
+        })
+      );
+
+      header.appendChild(toggleBtn);
+      header.appendChild(actions);
+      block.appendChild(header);
+
+      const items = createEl("div", { className: "group-items" });
+      for (const proj of memberProjects) {
+        items.appendChild(this.buildProjectCard(proj));
+      }
+      if (memberProjects.length === 0) {
+        items.appendChild(
+          createEl("div", {
+            className: "field-hint",
+            text: "暂无项目，点击右上角 ✎ 添加",
+            attrs: { style: "padding: 4px 8px;" },
+          })
+        );
+      }
+      block.appendChild(items);
+      frag.appendChild(block);
+    }
+
+    // Render ungrouped projects
+    const ungrouped = projects.filter(
+      (p) => !groupedProjectIds.has(p.id) && (!query || matchesQuery(p, "", query))
+    );
+
+    if (ungrouped.length > 0 || groups.length === 0) {
+      const block = createEl("div", { className: "group-block" });
+      const header = createEl("div", { className: "group-header" });
+      header.appendChild(
+        createEl("span", {
+          className: "group-name",
+          text: groups.length > 0 ? "未分组项目" : "全部项目",
+        })
+      );
+      header.appendChild(
+        createEl("span", { className: "group-count", text: `(${ungrouped.length})` })
+      );
+      block.appendChild(header);
+
+      const items = createEl("div", { className: "group-items" });
+      for (const proj of ungrouped) {
+        items.appendChild(this.buildProjectCard(proj));
+      }
+      if (ungrouped.length === 0) {
+        items.appendChild(
+          createEl("div", {
+            className: "field-hint",
+            text: query ? "没有匹配的项目" : "尚未添加任何项目",
+            attrs: { style: "padding: 6px 8px;" },
+          })
+        );
+      }
+      block.appendChild(items);
+      frag.appendChild(block);
+    }
+
+    this.listEl.replaceChildren(frag);
+  }
+
+  private buildProjectCard(project: ProjectConfig): HTMLElement {
+    const state = store.getState(project.id);
+    const selected = store.uiState.activeProjectId === project.id;
+
+    const card = createEl("div", {
+      className: `project-card${selected ? " is-selected" : ""}`,
+      attrs: {
+        "data-project-id": project.id,
+        "data-status": state.status,
+      },
+    });
+
+    const left = createEl("div", { className: "project-card-left" });
+    left.appendChild(createEl("span", { className: `dot dot-${state.status}` }));
+
+    const meta = createEl("div", { className: "project-card-meta" });
+    meta.appendChild(createEl("span", { className: "project-card-name", text: project.name }));
+    meta.appendChild(
+      createEl("span", {
+        className: "project-card-sub",
+        text: `${project.command} ${project.args.join(" ")}`.trim(),
+      })
+    );
+    left.appendChild(meta);
+
+    const right = createEl("div", { className: "project-card-right" });
+    const conflictDot = createEl("span", {
+      className: `card-conflict-dot${state.pendingConflict ? "" : " is-hidden"}`,
+      text: "!",
+      attrs: { title: state.pendingConflict?.message ?? "" },
+    });
+
+    const portEl = createEl("span", { className: "card-port" });
+    updatePortBadge(portEl, project, state);
+
+    const isActive = state.status === "running" || state.status === "starting";
+    const quickBtn = createEl("button", {
+      className: "btn btn-ghost btn-icon card-quick-btn",
+      text: isActive ? "■" : "▶",
+      attrs: {
+        type: "button",
+        title: isActive ? "优雅停止" : "启动服务",
+        "data-action": "quick-toggle-project",
+        "data-project-id": project.id,
+      },
+    });
+
+    right.appendChild(conflictDot);
+    right.appendChild(portEl);
+    right.appendChild(quickBtn);
+
+    card.appendChild(left);
+    card.appendChild(right);
+    return card;
+  }
+
+  /**
+   * Architectural Rule #2: Batch-update ALL shared cards across multiple groups via
+   * `document.querySelectorAll('[data-project-id="..."]')` without full list rebuild.
+   */
+  syncProjectCards(state: ProjectRuntimeState): void {
+    const project = store.getProject(state.id);
+    if (!project) return;
+
+    const cards = document.querySelectorAll<HTMLElement>(
+      `.project-card[data-project-id="${CSS.escape(state.id)}"]`
+    );
+
+    const isActive = state.status === "running" || state.status === "starting";
+
+    cards.forEach((card) => {
+      card.setAttribute("data-status", state.status);
+
+      const dot = card.querySelector<HTMLElement>(".dot");
+      if (dot) dot.className = `dot dot-${state.status}`;
+
+      const conflict = card.querySelector<HTMLElement>(".card-conflict-dot");
+      if (conflict) {
+        conflict.classList.toggle("is-hidden", !state.pendingConflict);
+        conflict.title = state.pendingConflict?.message ?? "";
+      }
+
+      const portEl = card.querySelector<HTMLElement>(".card-port");
+      if (portEl) updatePortBadge(portEl, project, state);
+
+      const quickBtn = card.querySelector<HTMLButtonElement>(".card-quick-btn");
+      if (quickBtn) {
+        quickBtn.textContent = isActive ? "■" : "▶";
+        quickBtn.title = isActive ? "优雅停止" : "启动服务";
+        quickBtn.disabled = state.status === "stopping";
+      }
+    });
+  }
+
+  syncSelectionHighlight(): void {
+    const activeId = store.uiState.activeProjectId;
+    const cards = this.listEl.querySelectorAll<HTMLElement>(".project-card");
+    cards.forEach((card) => {
+      card.classList.toggle("is-selected", card.dataset.projectId === activeId);
+    });
+  }
+
+  private async handleClick(ev: MouseEvent): Promise<void> {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+
+    const actionEl = target.closest<HTMLElement>("[data-action]");
+    if (actionEl) {
+      const action = actionEl.dataset.action;
+      const groupId = actionEl.dataset.groupId;
+      const projectId = actionEl.dataset.projectId;
+
+      if (action === "toggle-group" && groupId) {
+        const collapsed = store.toggleGroupCollapsed(groupId);
+        const block = actionEl.closest<HTMLElement>(".group-block");
+        block?.classList.toggle("is-collapsed", collapsed);
+        return;
+      }
+
+      if (action === "edit-group" && groupId) {
+        const grp = store.getGroup(groupId);
+        if (grp) this.callbacks.onEditGroup(grp);
+        return;
+      }
+
+      if (action === "start-group" && groupId) {
+        ev.stopPropagation();
+        try {
+          await api.startGroup(groupId);
+        } catch (err) {
+          showToast({ kind: "error", title: "启动分组失败", message: String(err) });
+        }
+        return;
+      }
+
+      if (action === "stop-group" && groupId) {
+        ev.stopPropagation();
+        try {
+          await api.stopGroup(groupId);
+        } catch (err) {
+          showToast({ kind: "error", title: "停止分组失败", message: String(err) });
+        }
+        return;
+      }
+
+      if (action === "quick-toggle-project" && projectId) {
+        ev.stopPropagation();
+        const st = store.getState(projectId);
+        try {
+          if (st.status === "running" || st.status === "starting") {
+            await api.stopProject(projectId);
+          } else {
+            const res = await api.startProject(projectId, false);
+            if (res.outcome === "conflict") {
+              store.setActiveProject(projectId);
+              showToast({
+                kind: "warn",
+                title: "端口冲突拦截",
+                message: res.conflict.message,
+              });
+            }
+          }
+        } catch (err) {
+          showToast({ kind: "error", title: "操作失败", message: String(err) });
+        }
+        return;
+      }
+    }
+
+    const card = target.closest<HTMLElement>(".project-card");
+    if (card?.dataset.projectId) {
+      store.setActiveProject(card.dataset.projectId);
+    }
+  }
+}
+
+function updatePortBadge(
+  portEl: HTMLElement,
+  project: ProjectConfig,
+  state: ProjectRuntimeState
+): void {
+  if (state.buildProgress?.phase === "building" && (state.status === "starting" || state.status === "running")) {
+    const pct = state.buildProgress.percent;
+    portEl.textContent = pct !== null ? `${pct}%` : "编译中";
+    portEl.className = "card-port is-building";
+    portEl.title = state.buildProgress.stage;
+    portEl.classList.remove("is-hidden");
+  } else if (state.primaryPort) {
+    portEl.textContent = state.portShifted ? `⚠ :${state.primaryPort}` : `:${state.primaryPort}`;
+    portEl.className = `card-port${state.portShifted ? " is-shifted" : ""}`;
+    portEl.title = state.portShifted
+      ? `端口偏移：期望 ${project.expectedPort} → 实测 ${state.primaryPort}`
+      : `实测监听端口 ${state.primaryPort}`;
+    portEl.classList.remove("is-hidden");
+  } else if (project.expectedPort) {
+    portEl.textContent = `:${project.expectedPort}`;
+    portEl.className = "card-port is-expected";
+    portEl.title = `期望端口 ${project.expectedPort}`;
+    portEl.classList.remove("is-hidden");
+  } else {
+    portEl.textContent = "";
+    portEl.classList.add("is-hidden");
+  }
+}
+
+function matchesQuery(p: ProjectConfig, groupName: string, q: string): boolean {
+  return (
+    p.name.toLowerCase().includes(q) ||
+    p.command.toLowerCase().includes(q) ||
+    p.cwd.toLowerCase().includes(q) ||
+    groupName.toLowerCase().includes(q) ||
+    (p.expectedPort !== null && String(p.expectedPort).includes(q))
+  );
+}

@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "paths": {
+    "tauriDir": "src-tauri",
+    "targetDir": "src-tauri/target",
+    "distDir": "dist",
+    "releasesDir": "releases"
+  },
+  "devSlim": {
+    "keepHashesPerBucket": 1,
+    "staleHashMaxAgeDays": 7,
+    "keepIncrementalSessionsPerCrate": 2,
+    "incrementalMaxAgeDays": 7,
+    "maxIncrementalTotalMB": 300,
+    "pruneTestArtifactsOlderThanHours": 24,
+    "keepTestHashesPerUnit": 1,
+    "pruneCheckOnlyOlderThanHours": 72
+  },
+  "thresholds": {
+    "debugSoftLimitMB": 1536,
+    "debugHardLimitMB": 2560,
+    "totalTargetHardLimitMB": 3072,
+    "autoPurgeStaleReleaseOnGuard": false,
+    "staleReleaseAgeDays": 3
+  },
+  "release": {
+    "archiveOnBuild": true,
+    "archiveStandaloneExe": true,
+    "archivePdb": false,
+    "purgeReleaseTargetAfterArchive": true
+  }
+}
