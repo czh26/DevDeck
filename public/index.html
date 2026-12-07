@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DevDeck</title>
+    <link rel="stylesheet" href="./assets/style.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Top Bar -->
+      <header class="topbar" data-tauri-drag-region="deep">
+        <div class="topbar-left">
+          <div class="brand">
+            <span class="brand-glyph" aria-hidden="true">&gt;_</span>
+            <span class="brand-name">DevDeck</span>
+          </div>
+          <nav class="nav-tabs" id="nav-tabs" role="tablist" data-tauri-drag-region="false">
+            <button
+              type="button"
+              class="nav-tab is-active"
+              data-tab="workspace"
+              role="tab"
+              aria-selected="true"
+            >
+              项目工作台
+            </button>
+            <button
+              type="button"
+              class="nav-tab"
+              data-tab="ports"
+              role="tab"
+              aria-selected="false"
+            >
+              端口监控
+              <span class="nav-badge" id="nav-port-count">0</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="topbar-right">
+          <div class="summary-pill" id="running-summary" title="当前运行中服务统计">
+            <span class="dot dot-running"></span>
+            <span id="running-summary-text">运行中 0 / 0</span>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-add-project">
+            + 添加项目
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-add-group">
+            + 分组
+          </button>
+          <button type="button" class="btn btn-ghost" id="btn-open-settings" title="全局设置">
+            设置
+          </button>
+          <span class="toolbar-sep topbar-win-sep" aria-hidden="true"></span>
+          <div class="window-controls" data-tauri-drag-region="false" role="group" aria-label="窗口控制">
+            <button
+              type="button"
+              class="win-ctrl-btn"
+              id="btn-win-minimize"
+              title="最小化"
+              aria-label="最小化"
+            >
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                <path d="M2 6h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-ctrl-btn"
+              id="btn-win-maximize"
+              title="最大化"
+              aria-label="最大化"
+              data-maximized="false"
+            >
+              <svg class="win-icon-max" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.4" stroke="currentColor" stroke-width="1.2" />
+              </svg>
+              <svg class="win-icon-restore" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                <rect x="2" y="3.5" width="6.5" height="6.5" rx="1.2" stroke="currentColor" stroke-width="1.15" />
+                <path
+                  d="M4.2 3.5V2.6a1.1 1.1 0 0 1 1.1-1.1h4.1a1.1 1.1 0 0 1 1.1 1.1v4.1a1.1 1.1 0 0 1-1.1 1.1h-.9"
+                  stroke="currentColor"
+                  stroke-width="1.15"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="win-ctrl-btn win-ctrl-close"
+              id="btn-win-close"
+              title="关闭到托盘"
+              aria-label="关闭窗口"
+            >
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Workspace Panel -->
+      <main class="main-area" id="panel-workspace">
+        <aside class="sidebar" aria-label="项目与分组列表">
+          <div class="sidebar-search">
+            <input
+              type="search"
+              id="sidebar-filter"
+              class="input input-sm"
+              placeholder="筛选项目或分组..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="sidebar-list" id="sidebar-list"></div>
+        </aside>
+
+        <section class="console-pane" id="console-pane">
+          <!-- Empty State when no project selected -->
+          <div class="empty-state" id="console-empty">
+            <div class="empty-mark">&gt;_</div>
+            <h2 class="empty-title">准备就绪，导入你的第一个本地服务</h2>
+            <p class="empty-desc">
+              支持自动探测 Node (Monorepo)、Rust、Go、Python (uv/venv)、Maven、Gradle 与 Docker Compose。
+              最小化到托盘后自动释放 WebView2，常驻内存 &lt; 10MB。
+            </p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary" id="btn-empty-add-project">
+                + 扫描并导入项目目录
+              </button>
+            </div>
+          </div>
+
+          <!-- Active Project Console -->
+          <div class="console-active is-hidden" id="console-active">
+            <div class="console-header">
+              <div class="console-title-row">
+                <div class="console-identity">
+                  <h1 class="console-project-name" id="detail-name">—</h1>
+                  <span class="status-pill" id="detail-status-pill">已停止</span>
+                  <span class="meta-mono" id="detail-uptime"></span>
+                  <span class="port-chip is-hidden" id="detail-port-chip"></span>
+                  <span class="shift-badge is-hidden" id="detail-shift-badge"></span>
+                  <button
+                    type="button"
+                    class="git-branch-pill is-hidden"
+                    id="detail-git-pill"
+                    title="查看当前项目 Git 改动文件树与提交分支图"
+                  ></button>
+                </div>
+                <div class="console-actions">
+                  <button type="button" class="btn btn-success btn-sm" id="btn-proj-start">
+                    ▶ 启动
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-proj-restart">
+                    ↻ 重启
+                  </button>
+                  <button type="button" class="btn btn-danger btn-sm is-hidden" id="btn-proj-stop">
+                    ■ 停止
+                  </button>
+                  <span class="toolbar-sep"></span>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-editor" title="在默认 IDE 中打开">
+                    IDE 打开
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-explorer" title="在资源管理器中打开目录">
+                    资源管理器
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-edit" title="编辑项目配置">
+                    配置
+                  </button>
+                </div>
+              </div>
+
+              <div class="console-link-row">
+                <div class="url-group">
+                  <span class="cwd-text" id="detail-cwd"></span>
+                  <div class="access-url-wrap is-hidden" id="detail-url-wrap">
+                    <button type="button" class="url-link" id="btn-open-url" title="点击在浏览器中打开"></button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-url" title="复制访问地址">
+                      复制
+                    </button>
+                    <div class="qr-anchor">
+                      <button type="button" class="btn btn-ghost btn-xs" id="btn-lan-qr">
+                        局域网二维码 ▾
+                      </button>
+                      <div class="qr-popover is-hidden" id="lan-qr-popover"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="console-subtabs" id="console-subtabs" role="tablist" aria-label="项目视图切换">
+                  <button
+                    type="button"
+                    class="console-subtab is-active"
+                    data-subtab="logs"
+                    role="tab"
+                    aria-selected="true"
+                  >
+                    实时日志
+                  </button>
+                  <button
+                    type="button"
+                    class="console-subtab"
+                    data-subtab="git"
+                    role="tab"
+                    aria-selected="false"
+                  >
+                    Git 状态
+                    <span class="subtab-badge is-hidden" id="subtab-git-count">0</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="console-subtab"
+                    data-subtab="terminal"
+                    role="tab"
+                    aria-selected="false"
+                  >
+                    终端
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Frontend Startup / Compile Progress Bar -->
+            <div class="build-progress is-hidden" id="build-progress-bar" data-phase="building">
+              <div class="build-progress-top">
+                <div class="build-progress-title">
+                  <span class="build-progress-indicator" id="build-progress-indicator"></span>
+                  <span class="build-progress-stage" id="build-progress-stage">正在启动前端开发服务...</span>
+                </div>
+                <span class="build-progress-percent" id="build-progress-percent"></span>
+              </div>
+              <div
+                class="build-progress-track"
+                id="build-progress-track"
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax="100"
+              >
+                <div class="build-progress-fill" id="build-progress-fill"></div>
+              </div>
+              <div class="build-progress-detail is-hidden" id="build-progress-detail"></div>
+            </div>
+
+            <!-- Conflict Self-Heal Action Bar -->
+            <div class="conflict-bar is-hidden" id="conflict-bar"></div>
+
+            <!-- Subpanel 1: Live ANSI Logs -->
+            <div class="console-subpanel" id="console-logs-pane">
+              <!-- Live ANSI Log Viewport -->
+              <div
+                class="log-viewport"
+                id="log-viewport"
+                data-error-only="false"
+                tabindex="0"
+                aria-label="实时日志输出"
+              ></div>
+
+              <!-- Log Controls Footer -->
+              <div class="log-toolbar">
+                <div class="log-search-box">
+                  <input
+                    type="search"
+                    id="log-search-input"
+                    class="input input-sm"
+                    placeholder="搜索日志（无损高亮 · Ctrl+F）..."
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <span class="search-count" id="log-search-count"></span>
+                </div>
+                <div class="log-toolbar-actions">
+                  <button type="button" class="btn btn-toggle btn-xs" id="btn-log-error-only" aria-pressed="false">
+                    仅看报错
+                  </button>
+                  <button type="button" class="btn btn-toggle btn-xs is-on" id="btn-log-autoscroll" aria-pressed="true">
+                    自动滚动 ✓
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-log-copy-errors">
+                    复制报错栈
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-log-clear">
+                    清屏
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpanel 2: Read-Only Git Changed Files Tree & Commit Branch Graph -->
+            <div class="console-subpanel git-panel is-hidden" id="console-git-pane">
+              <div class="git-unavailable is-hidden" id="git-unavailable-state"></div>
+
+              <div class="git-workbench" id="git-workbench">
+                <!-- Left Column: Working Tree Changed Files (Compact Directory Tree / Flat) -->
+                <div class="git-col git-files-col">
+                  <div class="git-col-header">
+                    <div class="git-col-title-group">
+                      <span class="git-col-title">改动文件</span>
+                      <span class="git-count-chip" id="git-files-count">0</span>
+                      <button
+                        type="button"
+                        class="btn btn-toggle btn-xs is-hidden"
+                        id="btn-git-scope"
+                        title="在 Monorepo 子包与整个 Git 仓库范围之间切换"
+                      >
+                        仅当前目录
+                      </button>
+                    </div>
+                    <div class="git-col-controls">
+                      <div class="git-seg-group" id="git-view-mode-group" role="group" aria-label="文件列表视图模式">
+                        <button type="button" class="git-seg-btn is-active" data-view-mode="tree" title="按目录树展示">
+                          目录树
+                        </button>
+                        <button type="button" class="git-seg-btn" data-view-mode="flat" title="平铺路径列表">
+                          平铺
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon"
+                        id="btn-git-toggle-expand"
+                        title="全部折叠目录"
+                      >
+                        <svg viewBox="0 0 14 14" width="13" height="13" fill="none" aria-hidden="true">
+                          <path
+                            d="M3.5 2.6L7 5.6L10.5 2.6M3.5 11.4L7 8.4L10.5 11.4"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="git-search-bar">
+                    <input
+                      type="search"
+                      id="git-file-search"
+                      class="input input-sm"
+                      placeholder="筛选改动文件（Ctrl+F）..."
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+
+                  <div class="git-files-body" id="git-files-body" role="tree" aria-label="Git 改动文件树"></div>
+
+                  <div class="git-col-footer" id="git-files-footer">
+                    <span>工作区就绪</span>
+                  </div>
+                </div>
+
+                <!-- Right Column: Commit Branch Graph (SVG Swimlanes) -->
+                <div class="git-col git-graph-col">
+                  <div class="git-col-header">
+                    <div class="git-col-title-group">
+                      <span class="git-col-title">提交分支树</span>
+                      <span class="git-repo-state-chip is-hidden" id="git-repo-state-chip"></span>
+                    </div>
+                    <div class="git-col-controls">
+                      <div class="git-seg-group" id="git-branch-scope-group" role="group" aria-label="分支展示范围">
+                        <button type="button" class="git-seg-btn is-active" data-branch-scope="all">
+                          全部分支
+                        </button>
+                        <button type="button" class="git-seg-btn" data-branch-scope="current">
+                          当前分支
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-xs"
+                        id="btn-git-refresh"
+                        title="立即刷新 Git 状态与分支树"
+                      >
+                        ↻ 刷新
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="git-graph-body" id="git-graph-body" aria-label="Git 提交历史分支图"></div>
+
+                  <!-- Optional Read-Only Commit Touched-Files Drawer -->
+                  <div class="git-commit-drawer is-hidden" id="git-commit-drawer">
+                    <div class="git-drawer-header">
+                      <div class="git-drawer-heading">
+                        <span class="git-drawer-hash" id="git-drawer-hash"></span>
+                        <span class="git-drawer-title" id="git-drawer-title"></span>
+                        <span class="git-drawer-meta" id="git-drawer-meta"></span>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon"
+                        id="btn-git-drawer-close"
+                        title="关闭提交文件清单 (Esc)"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div class="git-drawer-list" id="git-drawer-list"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subpanel 3: Embedded Elevated Administrator ConPTY Terminal -->
+            <div class="console-subpanel terminal-panel is-hidden" id="console-term-pane">
+              <div class="term-toolbar">
+                <div class="term-toolbar-left">
+                  <span class="term-admin-badge" id="term-admin-badge">🛡 待授权管理员</span>
+                  <span class="term-branch-badge is-muted" id="term-git-branch">⎇ —</span>
+                  <span class="term-cwd-text" id="term-cwd-text"></span>
+                </div>
+                <div class="term-toolbar-right">
+                  <select
+                    id="term-shell-select"
+                    class="term-shell-select"
+                    aria-label="选择终端 Shell"
+                    title="切换终端 Shell"
+                  >
+                    <option value="powershell">PowerShell</option>
+                    <option value="cmd">CMD</option>
+                  </select>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-term-clear" title="清空当前终端屏幕">
+                    清屏
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-term-restart" title="重新启动管理员终端">
+                    ↻ 重启
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-xs" id="btn-term-kill" title="停止当前项目的终端会话">
+                    ■ 停止
+                  </button>
+                </div>
+              </div>
+
+              <!-- Administrator UAC Authorization Gate (never falls back to non-admin shell) -->
+              <div class="term-auth-gate" id="term-auth-gate">
+                <div class="term-auth-card">
+                  <div class="term-auth-mark" aria-hidden="true">🛡</div>
+                  <h3 class="term-auth-title" id="term-auth-title">启动管理员权限交互终端</h3>
+                  <p class="term-auth-desc" id="term-auth-desc">
+                    终端强制以 Windows 管理员身份运行。首次开启会弹出一次系统 UAC 授权以启动受保护的隔离终端宿主，本次会话内所有项目共享该权限，退出 DevDeck 时自动关闭。
+                  </p>
+                  <div class="term-auth-error is-hidden" id="term-auth-error"></div>
+                  <button type="button" class="btn btn-primary" id="btn-term-authorize">
+                    🛡 授权并启动管理员终端
+                  </button>
+                </div>
+              </div>
+
+              <!-- Live xterm.js Interactive Viewport -->
+              <div class="term-xterm-wrap is-hidden" id="term-xterm-wrap">
+                <div class="term-xterm-host" id="term-xterm-host"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Ports Monitor Panel -->
+      <main class="main-area ports-panel is-hidden" id="panel-ports">
+        <div class="ports-toolbar">
+          <div class="ports-toolbar-left">
+            <input
+              type="search"
+              id="ports-search"
+              class="input input-sm"
+              placeholder="按端口、PID、进程名或项目名过滤..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <label class="checkbox-inline">
+              <input type="checkbox" id="ports-only-dev" checked />
+              <span>仅显示常用开发端口与受管项目</span>
+            </label>
+          </div>
+          <div class="ports-toolbar-right">
+            <span class="ports-stats" id="ports-stats">0 条监听</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-ports">
+              ↻ 立即扫描
+            </button>
+          </div>
+        </div>
+
+        <div class="ports-table-wrap">
+          <table class="ports-table">
+            <thead>
+              <tr>
+                <th style="width: 96px">端口</th>
+                <th style="width: 170px">绑定地址 / 协议</th>
+                <th style="width: 88px">PID</th>
+                <th style="width: 190px">进程名称</th>
+                <th>归属 / 安全状态</th>
+                <th style="width: 185px; text-align: right">操作</th>
+              </tr>
+            </thead>
+            <tbody id="ports-tbody"></tbody>
+          </table>
+        </div>
+      </main>
+
+      <!-- Bottom Status Strip -->
+      <footer class="statusbar">
+        <div class="statusbar-left" id="statusbar-tray-info">
+          托盘极轻驻留：关闭窗口释放 WebView2 (&lt;10MB) · 左键单击托盘秒级唤醒
+        </div>
+        <div class="statusbar-right" id="statusbar-cmd-preview">
+          Ctrl+F 搜索日志 · Ctrl+L 清屏
+        </div>
+      </footer>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+    <!-- Native Modal Dialog Host -->
+    <dialog class="modal-dialog" id="modal-dialog"></dialog>
+
+    <script type="module" src="./assets/app.js"></script>
+  </body>
+</html>

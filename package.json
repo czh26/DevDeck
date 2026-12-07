@@ -1,0 +1,33 @@
+{
+  "name": "devdeck",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight Windows full-stack local development workbench",
+  "scripts": {
+    "dev": "node scripts/build.mjs --serve",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "tauri:dev": "node scripts/tauri-dev.mjs",
+    "tauri:build": "node scripts/tauri-build.mjs",
+    "tauri:build:keep": "node scripts/tauri-build.mjs --keep-release-cache",
+    "test:rust": "node scripts/cargo-test.mjs",
+    "test:artifacts": "node scripts/test-artifacts.mjs",
+    "artifacts:report": "node scripts/artifacts.mjs report",
+    "artifacts:slim": "node scripts/artifacts.mjs slim",
+    "artifacts:guard": "node scripts/artifacts.mjs guard",
+    "artifacts:clean-release": "node scripts/artifacts.mjs clean-release",
+    "artifacts:clean-all": "node scripts/artifacts.mjs clean-all"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-opener": "^2.2.6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.19.12",
+    "typescript": "^5.4.5"
+  }
+}
