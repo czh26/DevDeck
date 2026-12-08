@@ -526,41 +526,86 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 6px;
+  gap: 4px;
+  min-height: 32px;
+  padding: 3px 5px;
   border-radius: var(--radius-xs);
+  border: 1px solid transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .group-header:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.06);
 }
 
 .group-toggle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   flex: 1;
+  height: 24px;
   background: none;
   border: none;
+  border-radius: calc(var(--radius-xs) - 1px);
   color: inherit;
   font: inherit;
   cursor: pointer;
-  padding: 0;
+  padding: 0 4px 0 0;
   text-align: left;
+  transition: color 0.14s ease;
+}
+
+.group-toggle:hover {
+  color: var(--text-primary);
+}
+
+.group-toggle:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
 }
 
 .group-caret {
-  display: inline-block;
-  width: 12px;
-  font-size: 10px;
-  color: var(--text-muted);
-  transition: transform 0.14s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--text-secondary);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.group-caret-svg {
+  display: block;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center;
 }
 
 .group-block.is-collapsed .group-caret {
+  background: rgba(124, 164, 255, 0.1);
+  border-color: rgba(124, 164, 255, 0.28);
+  color: var(--accent-primary);
+}
+
+.group-toggle:hover .group-caret {
+  background: rgba(124, 164, 255, 0.16);
+  border-color: var(--accent-primary-border);
+  color: var(--text-primary);
+}
+
+.group-toggle:active .group-caret {
+  background: rgba(124, 164, 255, 0.24);
+}
+
+.group-block.is-collapsed .group-caret-svg {
   transform: rotate(-90deg);
 }
 
@@ -579,6 +624,7 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   font-size: 11px;
   font-weight: 400;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .group-actions {
@@ -2833,7 +2879,10 @@ html.is-window-unfocused .win-ctrl-btn:hover {
   .git-tree-caret,
   .git-file-actions,
   .project-card,
+  .group-header,
+  .group-toggle,
   .group-caret,
+  .group-caret-svg,
   .input,
   .select,
   .textarea,

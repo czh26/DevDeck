@@ -2,6 +2,28 @@ import { api, type ProjectConfig, type ProjectGroup, type ProjectRuntimeState } 
 import { store } from "../store";
 import { byId, createEl, showToast } from "../utils/dom";
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function createGroupChevronSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "group-caret-svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M4.25 6L8 9.75L11.75 6");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.8");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(path);
+
+  return svg;
+}
+
 export interface SidebarCallbacks {
   onEditGroup: (group: ProjectGroup) => void;
 }
@@ -57,17 +79,26 @@ export class SidebarView {
         continue;
       }
 
+      const isCollapsed = store.isGroupCollapsed(grp.id) && !query;
       const block = createEl("div", {
-        className: `group-block${store.isGroupCollapsed(grp.id) && !query ? " is-collapsed" : ""}`,
+        className: `group-block${isCollapsed ? " is-collapsed" : ""}`,
         attrs: { "data-group-id": grp.id },
       });
 
       const header = createEl("div", { className: "group-header" });
       const toggleBtn = createEl("button", {
         className: "group-toggle",
-        attrs: { type: "button", "data-action": "toggle-group", "data-group-id": grp.id },
+        attrs: {
+          type: "button",
+          title: isCollapsed ? `展开分组「${grp.name}」` : `收起分组「${grp.name}」`,
+          "aria-expanded": String(!isCollapsed),
+          "data-action": "toggle-group",
+          "data-group-id": grp.id,
+        },
       });
-      toggleBtn.appendChild(createEl("span", { className: "group-caret", text: "▾" }));
+      const caretEl = createEl("span", { className: "group-caret" });
+      caretEl.appendChild(createGroupChevronSvg());
+      toggleBtn.appendChild(caretEl);
       toggleBtn.appendChild(createEl("span", { className: "group-name", text: grp.name }));
       toggleBtn.appendChild(
         createEl("span", { className: "group-count", text: `(${grp.projectIds.length})` })
@@ -287,6 +318,11 @@ export class SidebarView {
         const collapsed = store.toggleGroupCollapsed(groupId);
         const block = actionEl.closest<HTMLElement>(".group-block");
         block?.classList.toggle("is-collapsed", collapsed);
+        actionEl.setAttribute("aria-expanded", String(!collapsed));
+        const grp = store.getGroup(groupId);
+        if (grp) {
+          actionEl.title = collapsed ? `展开分组「${grp.name}」` : `收起分组「${grp.name}」`;
+        }
         return;
       }
 
