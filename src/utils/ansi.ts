@@ -452,55 +452,97 @@ export function renderAnsiToFragment(raw: string): DocumentFragment {
   return frag;
 }
 
-function resolveEffectiveColors(st: SgrStyle): { fg: string | null; bg: string | null } {
-  if (!st.inverse) {
-    const bg = st.bg
-      ? st.bg.ansiIndex !== null
-        ? ANSI_16_BG_PALETTE[st.bg.ansiIndex]
-        : st.bg.css
+function isLightAnsiBadgeSurface(ansiIndex: number): boolean {
+  return ansiIndex === 7 || ansiIndex === 15;
+}
+
+function resolveNonInverseColors(
+  fgSpec: AnsiColorSpec | null,
+  bgSpec: AnsiColorSpec | null
+): { fg: string | null; bg: string | null } {
+  if (!bgSpec) {
+    const fg = fgSpec
+      ? fgSpec.ansiIndex !== null
+        ? ANSI_16_FG_PALETTE[fgSpec.ansiIndex]
+        : fgSpec.css
       : null;
-
-    if (!st.fg) {
-      if (st.bg && (st.bg.ansiIndex === 7 || st.bg.ansiIndex === 15)) {
-        return { fg: "var(--ansi-on-bg-dark)", bg };
-      }
-      if (st.bg && st.bg.ansiIndex !== null) {
-        return { fg: "var(--ansi-on-bg-light)", bg };
-      }
-      return { fg: null, bg };
-    }
-
-    if (bg !== null && st.fg.ansiIndex !== null) {
-      if (st.fg.ansiIndex === 0 || st.fg.ansiIndex === 8) {
-        return { fg: "var(--ansi-on-bg-dark)", bg };
-      }
-      if (st.fg.ansiIndex === 7 || st.fg.ansiIndex === 15) {
-        return { fg: "var(--ansi-on-bg-light)", bg };
-      }
-    }
-
-    const fg = st.fg.ansiIndex !== null ? ANSI_16_FG_PALETTE[st.fg.ansiIndex] : st.fg.css;
-    return { fg, bg };
+    return { fg, bg: null };
   }
 
-  // SGR 7 Reverse Video: swap foreground and background while maintaining legibility on dark & light themes
-  const bg = st.fg
-    ? st.fg.ansiIndex === 0
-      ? ANSI_16_BG_PALETTE[0]
-      : st.fg.ansiIndex !== null
-      ? ANSI_16_FG_PALETTE[st.fg.ansiIndex]
-      : st.fg.css
-    : "var(--text-primary)";
+  const bgIdx = bgSpec.ansiIndex;
+  const bg = bgIdx !== null ? ANSI_16_BG_PALETTE[bgIdx] : bgSpec.css;
 
-  const fg = st.bg
-    ? st.bg.ansiIndex !== null
-      ? ANSI_16_BG_PALETTE[st.bg.ansiIndex]
-      : st.bg.css
-    : st.fg?.ansiIndex === 0
-    ? "var(--ansi-on-bg-light)"
-    : "var(--bg-canvas)";
+  if (!fgSpec) {
+    if (bgIdx !== null) {
+      return {
+        fg: isLightAnsiBadgeSurface(bgIdx)
+          ? "var(--ansi-on-bg-dark)"
+          : "var(--ansi-on-bg-light)",
+        bg,
+      };
+    }
+    return { fg: null, bg };
+  }
 
-  return { fg, bg };
+  const fgIdx = fgSpec.ansiIndex;
+  if (bgIdx !== null && fgIdx !== null) {
+    if (isLightAnsiBadgeSurface(bgIdx)) {
+      // Light badge surface (47m / 107m): dark neutral ink for black/white FG, or calibrated
+      // saturated chromatic ink (>= 4.53:1 on #F6F8FB / #F8FAFC across dark & light themes).
+      if (fgIdx === 0 || fgIdx === 7 || fgIdx === 8 || fgIdx === 15) {
+        return { fg: "var(--ansi-on-bg-dark)", bg };
+      }
+      return { fg: ANSI_16_BG_PALETTE[fgIdx], bg };
+    }
+
+    // Dark/saturated badge surface (40m..46m, 100m..106m): CLI badges like Vitest/Chalk
+    // `bgGreen.black` (`42;30m`) or `bgRed.white` (`41;37m`) require light badge ink for WCAG AA.
+    if (
+      fgIdx === 0 ||
+      fgIdx === 7 ||
+      fgIdx === 8 ||
+      fgIdx === 15 ||
+      fgIdx % 8 === bgIdx % 8
+    ) {
+      return { fg: "var(--ansi-on-bg-light)", bg };
+    }
+
+    // Two distinct chromatic ANSI-16 indices on a dark badge: fall back to high-contrast light ink
+    return { fg: "var(--ansi-on-bg-light)", bg };
+  }
+
+  if (fgIdx !== null) {
+    if (fgIdx === 0 || fgIdx === 8) {
+      return { fg: "var(--ansi-on-bg-dark)", bg };
+    }
+    if (fgIdx === 7 || fgIdx === 15) {
+      return { fg: "var(--ansi-on-bg-light)", bg };
+    }
+    return { fg: ANSI_16_FG_PALETTE[fgIdx], bg };
+  }
+
+  return { fg: fgSpec.css, bg };
+}
+
+function resolveEffectiveColors(st: SgrStyle): { fg: string | null; bg: string | null } {
+  if (!st.inverse) {
+    return resolveNonInverseColors(st.fg, st.bg);
+  }
+
+  // SGR 7 Reverse Video: swap foreground and background while maintaining WCAG AA legibility
+  if (!st.fg && !st.bg) {
+    return { fg: "var(--bg-canvas)", bg: "var(--text-primary)" };
+  }
+  if (st.fg && !st.bg) {
+    if (st.fg.ansiIndex !== null) {
+      return resolveNonInverseColors(null, st.fg);
+    }
+    return { fg: "var(--bg-canvas)", bg: st.fg.css };
+  }
+  if (!st.fg && st.bg) {
+    return resolveNonInverseColors(st.bg, null);
+  }
+  return resolveNonInverseColors(st.bg, st.fg);
 }
 
 function appendStyledSegment(parent: Node, text: string, st: SgrStyle): void {

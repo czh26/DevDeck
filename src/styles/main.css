@@ -508,6 +508,14 @@ html.is-sidebar-collapsed .sidebar {
   color: var(--accent-soft-text);
 }
 
+.project-card.is-selected .card-port.is-expected {
+  color: var(--accent-soft-subtext);
+}
+
+.project-card.is-selected .card-port.is-shifted {
+  background: var(--signal-warn-chip-bg);
+}
+
 .project-card-left {
   display: flex;
   align-items: flex-start;

@@ -100,6 +100,12 @@ export class LogView {
       void this.syncSubscriptionForTab();
     });
     store.onConfig(() => {
+      const validIds = new Set(store.config.projects.map((p) => p.id));
+      for (const id of Array.from(this.dismissedReadyKeys.keys())) {
+        if (!validIds.has(id)) {
+          this.dismissedReadyKeys.delete(id);
+        }
+      }
       this.scheduleHeaderRender();
     });
     store.onTab(() => {
@@ -460,6 +466,9 @@ export class LogView {
       if (this.subscribedProjectId !== null) {
         this.subscribedProjectId = null;
         await api.unsubscribeProjectLogs().catch(() => {});
+      }
+      if (!activeId) {
+        this.clearViewportDom();
       }
       return;
     }

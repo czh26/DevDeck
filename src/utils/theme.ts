@@ -181,7 +181,7 @@ export const THEME_CATALOG: readonly ThemeMeta[] = [
 const THEME_BY_ID = new Map<ThemeId, ThemeMeta>(THEME_CATALOG.map((item) => [item.id, item]));
 
 const DARK_ANSI_16 = {
-  black: "#6b7280",
+  black: "#757c8a",
   red: "#fb7185",
   green: "#4ade80",
   yellow: "#fbbf24",

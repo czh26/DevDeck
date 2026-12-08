@@ -500,8 +500,12 @@ async function bootstrap(): Promise<void> {
     }),
     api.onMainWindowWoken(async () => {
       try {
+        await store.flushUiStateSave();
+        const epochBefore = store.getUiMutationEpoch();
         const snap = await api.getWorkspaceSnapshot();
-        store.hydrate(snap);
+        store.hydrate(snap, {
+          preserveUnsavedUiState: store.getUiMutationEpoch() !== epochBefore,
+        });
         await logView.ensureSubscribedOnWake();
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
