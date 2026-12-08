@@ -61,7 +61,7 @@ class AppStore {
   private uiSaveTimer: number | null = null;
   private hasHydrated = false;
   private uiMutationEpoch = 0;
-  private pendingSelfConfigTimers: number[] = [];
+  private pendingSelfConfigTokens: Array<{ timerId: number | null }> = [];
 
   hydrate(snapshot: WorkspaceSnapshot, opts?: { preserveUnsavedUiState?: boolean }): void {
     const isInitial = !this.hasHydrated;
@@ -276,23 +276,31 @@ class AppStore {
       },
     };
 
-    const timerId = window.setTimeout(() => {
-      const idx = this.pendingSelfConfigTimers.indexOf(timerId);
-      if (idx >= 0) {
-        this.pendingSelfConfigTimers.splice(idx, 1);
-      }
-    }, 2500);
-    this.pendingSelfConfigTimers.push(timerId);
+    const selfToken: { timerId: number | null } = { timerId: null };
+    this.pendingSelfConfigTokens.push(selfToken);
 
     try {
       await api.saveWorkspaceConfig(sanitizedConfig);
     } catch (err) {
-      window.clearTimeout(timerId);
-      const idx = this.pendingSelfConfigTimers.indexOf(timerId);
+      const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
       if (idx >= 0) {
-        this.pendingSelfConfigTimers.splice(idx, 1);
+        this.pendingSelfConfigTokens.splice(idx, 1);
+      }
+      if (selfToken.timerId !== null) {
+        window.clearTimeout(selfToken.timerId);
       }
       throw err;
+    }
+
+    // Only arm fallback cleanup AFTER saveWorkspaceConfig resolves so slow saves
+    // (e.g. stopping a removed running service for up to stopTimeoutMs) never expire prematurely.
+    if (this.pendingSelfConfigTokens.includes(selfToken)) {
+      selfToken.timerId = window.setTimeout(() => {
+        const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
+        if (idx >= 0) {
+          this.pendingSelfConfigTokens.splice(idx, 1);
+        }
+      }, 2500);
     }
 
     this.config = sanitizedConfig;
@@ -341,9 +349,11 @@ class AppStore {
   }
 
   consumeSelfConfigEvent(): boolean {
-    const timerId = this.pendingSelfConfigTimers.shift();
-    if (timerId !== undefined) {
-      window.clearTimeout(timerId);
+    const token = this.pendingSelfConfigTokens.shift();
+    if (token !== undefined) {
+      if (token.timerId !== null) {
+        window.clearTimeout(token.timerId);
+      }
       return true;
     }
     return false;

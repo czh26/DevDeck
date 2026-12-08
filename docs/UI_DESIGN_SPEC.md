@@ -191,8 +191,8 @@
   --signal-error-bg: rgba(251, 113, 133, 0.15);
   --dot-stopped: #5c5c66;
 
-  /* Calibrated Dark ANSI 16-Color Terminal Palette (All Primary Signals >= 7:1) */
-  --ansi-0: #6b7280;
+  /* Calibrated Dark ANSI 16-Color Terminal Palette (All Signals >= 4.64:1, Primary >= 7:1) */
+  --ansi-0: #757c8a;  /* 4.64:1 */
   --ansi-1: #fb7185;  /* 7.11:1 */
   --ansi-2: #4ade80;  /* 10.98:1 */
   --ansi-3: #fbbf24;  /* 11.46:1 */

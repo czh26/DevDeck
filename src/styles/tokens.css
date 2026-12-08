@@ -23,15 +23,15 @@
   --ansi-on-bg-light: #f8fafc;
   --ansi-bg-0: #1f2937;
   --ansi-bg-1: #be123c;
-  --ansi-bg-2: #15803d;
+  --ansi-bg-2: #157f3c;
   --ansi-bg-3: #b45309;
   --ansi-bg-4: #1d4ed8;
   --ansi-bg-5: #7e22ce;
   --ansi-bg-6: #0e7490;
-  --ansi-bg-7: #e2e8f0;
+  --ansi-bg-7: #f6f8fb;
   --ansi-bg-8: #374151;
   --ansi-bg-9: #be123c;
-  --ansi-bg-10: #15803d;
+  --ansi-bg-10: #157f3c;
   --ansi-bg-11: #b45309;
   --ansi-bg-12: #2563eb;
   --ansi-bg-13: #7e22ce;
@@ -96,6 +96,7 @@
 
   --signal-warn: #fbbf24;
   --signal-warn-bg: rgba(251, 191, 36, 0.14);
+  --signal-warn-chip-bg: #2c2414;
   --signal-warn-border: rgba(251, 191, 36, 0.36);
   --log-warn-bg: rgba(251, 191, 36, 0.045);
 
@@ -125,8 +126,8 @@
   --git-lane-4: #c4b5fd;
   --git-lane-5: #fb7185;
 
-  /* Calibrated Dark ANSI 16-Color Terminal Palette (All Primary Signals >= 7:1) */
-  --ansi-0: #6b7280;
+  /* Calibrated Dark ANSI 16-Color Terminal Palette (All Signals >= 4.64:1, Primary >= 7:1) */
+  --ansi-0: #757c8a;  /* 4.64:1 on #0E0E11 */
   --ansi-1: #fb7185;  /* 7.11:1 */
   --ansi-2: #4ade80;  /* 10.98:1 */
   --ansi-3: #fbbf24;  /* 11.46:1 */
@@ -257,6 +258,7 @@
 
   --signal-warn: #b45309;
   --signal-warn-bg: #fef3c7;
+  --signal-warn-chip-bg: #fef3c7;
   --signal-warn-border: rgba(180, 83, 9, 0.28);
   --log-warn-bg: rgba(180, 83, 9, 0.04);
 

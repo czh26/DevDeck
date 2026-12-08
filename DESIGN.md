@@ -403,7 +403,7 @@ DevDeck/
 底层纯 Rust + 极薄前端架构已为后续能力留好干净扩展槽：
 1. **多套 `.env` 环境快速切换**：在项目模型中启用 `envProfiles`（如「本地 Mock」「测试服联调」「预发环境」），启动前在内存直接覆盖注入环境变量，无需反复手改磁盘 `.env` 文件防止误提交 Git。
 2. **Hosts 方案切换与系统代理开关**：新增 `network.rs` 操作注册表 `Internet Settings` 一键切换系统代理；`hosts` 方案切换通过按需 UAC 提权助手执行。
-3. **局域网「手机 ↔ 电脑」零安装秒传**：在 Rust 端内嵌按需启停的轻量 `axum` HTTP 服务，复用现成的物理网卡筛选与二维码模块，手机扫码即可互传测试截图、安装包与剪贴板文本。
+3. **局域网「手机 ↔ 电脑」零安装秒传**：在 Rust 端内嵌按需启停的轻量 `axum` HTTP 服务，按需探测局域网物理网卡地址，互传测试截图、安装包与剪贴板文本。
 4. **交互式伪终端（ConPTY）按需切换**：在项目高级设置增加「交互终端模式」开关，底层平滑切换至 `portable-pty` + 前端 `xterm.js`。
 
 ---
@@ -421,8 +421,8 @@ DevDeck/
    * 实现 `env_win.rs`（注册表 `REG_EXPAND_SZ` 展开 + `which` 解析 `.cmd` 双层引号转义）、`job_win.rs`（`JOB_LIST + HANDLE_LIST` 原子创建 + IOCP `ACTIVE_PROCESS_ZERO` 归零监听 + `--internal-ctrl-c <pid> <create_time>` 安全信号 + 兜底销毁）与 `log_buffer.rs`（Overlapped 管道按行 UTF-8/GBK 解码 + 4KB 丢弃截断 + 行数/字节双上限环形缓冲）；
    * 实现 `scanner.rs` 全栈项目导入，跑通单项目五态启停与 60fps 彩色日志面板（专项验证空格路径 `.cmd` 派生多层孙进程的优雅 `Ctrl+C` 与零残留回收）。
 2. **Milestone 2（多分组联调与极轻托盘可用）**：
-   * 实现 `ports.rs`（双栈 `LISTEN` 扫描 + Job PID 交集多端口主端口选举 + RFC1918 物理网卡筛选与纯 IPv6 可达性探活二维码）；
-   * 完成工作分组「端口就绪触发」一键全启、**多分组共享服务引用检测与跳过提示的一键全停**、逻辑像素 `ui-state.json` 与 `config.json` 原子持久化；
+   * 实现 `ports.rs`（双栈 `LISTEN` 扫描 + Job PID 交集多端口主端口选举 + 本地访问 URL 规范化）；
+   * 完成工作分组编排一键全启、**多分组共享服务引用检测与跳过提示的一键全停**、逻辑像素 `ui-state.json` 与 `config.json` 原子持久化；
    * 打通系统托盘常驻、**左键抬起异步重建 WebView2**（`< 10MB` 驻留 + `0% CPU` 休眠轮询）与**退出原生确认弹窗 + 全项目（含 `docker compose`）一并优雅关停**闭环。
 3. **Milestone 3（端口监控与冲突自愈收官）**：
    * 完成独立端口监控面板、Docker/WSL 宿主保护、内部受管项目联动保护与 `(pid, create_time)` 防复用查杀；

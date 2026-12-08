@@ -29,35 +29,44 @@ export class ModalManager {
   private onDialogCloseCleanup: (() => void) | null = null;
   private onCancelOverride: (() => void) | null = null;
   private backdropPointerDown = false;
+  private backdropPointerUp = false;
   private closeLocked = false;
 
   constructor() {
     this.dialog.addEventListener("mousedown", (ev) => {
       this.backdropPointerDown = ev.target === this.dialog && ev.button === 0;
+      this.backdropPointerUp = false;
+    });
+    this.dialog.addEventListener("mouseup", (ev) => {
+      this.backdropPointerUp = ev.target === this.dialog && ev.button === 0;
     });
     this.dialog.addEventListener("click", (ev) => {
-      const hitBackdrop = this.backdropPointerDown && ev.target === this.dialog;
+      const hitBackdrop =
+        this.backdropPointerDown && this.backdropPointerUp && ev.target === this.dialog;
       this.backdropPointerDown = false;
+      this.backdropPointerUp = false;
       if (hitBackdrop) {
         this.requestCancel();
       }
     });
-    this.dialog.addEventListener(
+    // Intercept Escape on window in capture phase so Chromium's <dialog> CloseWatcher
+    // cannot bypass `closeLocked` or `onCancelOverride` even when disabling action buttons
+    // drops `document.activeElement` back to `document.body`.
+    window.addEventListener(
       "keydown",
       (ev) => {
-        if (ev.key === "Escape") {
-          if (this.closeLocked) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            return;
-          }
-          if (this.onCancelOverride) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            const back = this.onCancelOverride;
-            this.onCancelOverride = null;
-            back();
-          }
+        if (!this.dialog.open || ev.key !== "Escape") return;
+        if (this.closeLocked) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          return;
+        }
+        if (this.onCancelOverride) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          const back = this.onCancelOverride;
+          this.onCancelOverride = null;
+          back();
         }
       },
       { capture: true }
@@ -75,7 +84,12 @@ export class ModalManager {
       }
     });
     this.dialog.addEventListener("close", () => {
+      if (this.closeLocked) {
+        this.dialog.showModal();
+        return;
+      }
       this.backdropPointerDown = false;
+      this.backdropPointerUp = false;
       this.closeLocked = false;
       this.onCancelOverride = null;
       const cleanup = this.onDialogCloseCleanup;
@@ -103,6 +117,7 @@ export class ModalManager {
 
   private presentModal(shell: HTMLElement, focusTarget?: HTMLElement | null): void {
     this.backdropPointerDown = false;
+    this.backdropPointerUp = false;
     this.dialog.replaceChildren(shell);
     if (!this.dialog.open) {
       this.dialog.showModal();
