@@ -384,9 +384,6 @@ export class ModalManager {
           id: genId("grp"),
           name: "",
           projectIds: [],
-          waitForPortReady: true,
-          readyTimeoutMs: 15000,
-          startupDelayMs: 500,
         };
 
     const selectedOrder: string[] = [...initial.projectIds];
@@ -409,18 +406,6 @@ export class ModalManager {
     const nameInput = createEl("input", {
       className: "input",
       attrs: { placeholder: "例如 电商全栈联调", required: "true", value: initial.name },
-    });
-
-    const waitReadyCheck = createEl("input", { attrs: { type: "checkbox" } });
-    waitReadyCheck.checked = initial.waitForPortReady;
-
-    const readyTimeoutInput = createEl("input", {
-      className: "input input-mono",
-      attrs: { type: "number", min: "1000", max: "120000", value: String(initial.readyTimeoutMs) },
-    });
-    const delayInput = createEl("input", {
-      className: "input input-mono",
-      attrs: { type: "number", min: "0", max: "30000", value: String(initial.startupDelayMs) },
     });
 
     const checklistHost = createEl("div", { className: "checklist" });
@@ -501,20 +486,6 @@ export class ModalManager {
     };
     renderChecklist();
 
-    const waitLabel = createEl("label", { className: "checkbox-inline" });
-    waitLabel.append(
-      waitReadyCheck,
-      createEl("span", {
-        text: "启用端口就绪触发（后端端口 LISTEN 后立即拉起前端，无期望端口自动回退延时）",
-      })
-    );
-
-    const rowTiming = createEl("div", { className: "field-row" });
-    rowTiming.append(
-      wrapField("端口就绪超时兜底 (ms)", readyTimeoutInput),
-      wrapField("无端口服务启动间隔 (ms)", delayInput)
-    );
-
     const membersField = createEl("div", { className: "field" });
     membersField.append(
       createEl("label", {
@@ -524,7 +495,7 @@ export class ModalManager {
       checklistHost
     );
 
-    body.append(wrapField("分组名称", nameInput), membersField, waitLabel, rowTiming);
+    body.append(wrapField("分组名称", nameInput), membersField);
 
     const footer = createEl("div", { className: "modal-footer" });
     const footerLeft = createEl("div");
@@ -567,9 +538,6 @@ export class ModalManager {
         id: initial.id,
         name,
         projectIds: [...selectedOrder],
-        waitForPortReady: waitReadyCheck.checked,
-        readyTimeoutMs: Math.max(1000, Number(readyTimeoutInput.value) || 15000),
-        startupDelayMs: Math.max(0, Number(delayInput.value) || 500),
       };
 
       const nextCfg = structuredCloneSafe(store.config);
