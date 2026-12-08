@@ -32,7 +32,7 @@
 ## 核心特性
 
 ### 1. 极轻架构与托盘驻留（< 10MB）
-- **零前端框架开销**：基于原生 TypeScript + CSS Variables 构建，配合 esbuild 与按需 Tree-shaking，冷启动与托盘唤醒极快。
+- **零前端框架开销**：基于原生 TypeScript + CSS Variables 构建（内置 **7 套低饱和莫兰迪主题**：3 深 4 浅），配合 esbuild 按需动态分包与 Tree-shaking，首屏与托盘唤醒极快。
 - **WebView2 按需释放**：开启「关闭到托盘释放 WebView2」后，关闭主窗口仅保留 Rust 核心常驻托盘（内存 < 10MB），左键单击托盘图标秒级无损恢复全部运行态、时长与日志快照。
 - **托盘快捷编排与单实例**：托盘右键菜单支持按联调分组一键启动/停止服务；支持 `--minimized` 开机静默启动，重复启动自动唤醒已有窗口。
 
@@ -53,16 +53,15 @@
 ### 4. 高性能实时日志控制台
 - **双编码与防爆内存**：Rust 端按行自动进行 UTF-8 / GBK 双解码；内置**行数 + 字节数双重环形缓冲上限**，并对超长无换行单行（> 4KB）执行 O(1) 截断防护。
 - **按需单通道订阅**：仅订阅当前正在查看的项目日志（Tauri v2 `Channel` + 50ms 批量聚合推送），后台运行项目零 IPC 序列化开销。
-- **流畅检索与阅读**：支持 ANSI 彩色渲染、纯 CSS 级别过滤（快速聚焦报错）、基于原生 `CSS.highlights` 的关键词高亮（不破坏文本选区），以及上滚回看日志时自动暂停头部裁剪并补偿滚动位置，防止画面跳动。
+- **流畅检索与阅读**：支持 ANSI 彩色渲染（含 256 色、TrueColor 与 SGR 反色）、`Ctrl + 左键` 直达外部浏览器打开 URL、纯 CSS 级别过滤（0ms 快速聚焦报错）、基于原生 `CSS.highlights` 的关键词高亮（不破坏文本选区），以及上滚回看日志时自动暂停头部裁剪并补偿滚动位置，防止画面跳动。
 
 ### 5. 内置管理员 ConPTY 交互终端
 - 基于 `xterm.js` + Windows 原生 ConPTY，可在项目面板内直接打开交互式命令行。
 - 采用**单次 UAC 提权复用架构**（Elevated Helper Host，通过本地命名管道 + 双向 PID 校验 + 256-bit Token 握手通信）：多个项目复用同一个提权宿主，免去反复弹窗，且主程序退出时自动销毁所有会话。
 
-### 6. 端口监控、冲突预检与局域网真机扫码
+### 6. 端口监控与冲突预检自愈
 - **全机端口透视与安全查杀**：实时列出本机 IPv4 / IPv6 TCP `LISTEN` 端口，自动归类受管项目、Docker / WSL、普通用户进程与系统进程，提供关键系统进程防误杀保护。
-- **启动前冲突预检**：启动项目前自动探测预期端口占用，并能识别 Windows WinNAT / Hyper-V 保留端口冲突。
-- **局域网访问二维码**：自动识别本机物理网卡（Wi-Fi / 以太网）生成局域网预览二维码，手机扫码即可快速联调。
+- **启动前冲突预检与自愈**：启动项目前自动探测预期端口占用，并能识别 Windows WinNAT / Hyper-V 保留端口冲突，支持一键安全强杀占用进程并启动或允许端口顺延。
 
 ### 7. 内置 Git 视图与一键跳转 IDE
 - **项目级 Git 状态总览**：展示当前分支、上游领先/落后提交数、Stash 数量及合并/变基等仓库状态（支持 Monorepo 子目录聚焦）。
@@ -90,7 +89,7 @@ flowchart LR
         PM["ProcessManager + LogBuffer"]
         Term["TerminalManager (ConPTY)"]
         Scan["ProjectScanner + Git"]
-        Port["PortInspector + LAN QR"]
+        Port["PortInspector (双栈监听与冲突预检)"]
         Tray["SystemTray + ConfigStore"]
     end
 
@@ -109,9 +108,12 @@ flowchart LR
 
 | 快捷键 | 作用域 | 功能 |
 | --- | --- | --- |
-| `Ctrl + F` | 工作台（日志 / Git 视图） | 聚焦关键词搜索框 |
-| `Ctrl + L` | 工作台（日志视图） | 清空当前项目日志 |
-| `Esc` | 工作台 | 关闭二维码弹窗或 Git 提交详情抽屉 |
+| `Ctrl + F` | 工作台（日志 / Git）或端口监控 | 聚焦当前视图关键词搜索框 |
+| `Ctrl + B` | 全局（非终端焦点） | 折叠 / 展开左侧项目边栏 |
+| `Ctrl + L` | 工作台（实时日志） | 清空当前项目日志 |
+| `Ctrl + R` | 工作台 / 端口监控（非终端焦点） | 启动或重启当前激活项目 / 立即扫描端口 |
+| `Ctrl + 左键` | 实时日志 / 内置终端 | 在系统默认浏览器中打开 URL 链接 |
+| `Esc` | 全局 | 关闭弹窗、右键菜单或 Git 提交详情抽屉 |
 
 ---
 
@@ -171,8 +173,8 @@ DevDeck/
 ├── public/                 # HTML 入口模板
 ├── src/                    # 零框架原生 TypeScript 前端
 │   ├── api/                # Tauri IPC 命令与事件封装
-│   ├── styles/             # Design Tokens 与全局深色极客样式
-│   ├── utils/              # ANSI 解析、DOM 工具、Git 图谱布局、二维码生成
+│   ├── styles/             # 7 套莫兰迪主题 Design Tokens 与全局样式
+│   ├── utils/              # ANSI 解析、DOM 工具、Git 图谱布局、主题与 URL 解析
 │   ├── views/              # 侧边栏、日志、Git、终端、端口表格与弹窗视图
 │   ├── store.ts            # 轻量单向数据流 UI 状态容器
 │   └── main.ts             # 前端启动与窗口生命周期协调
@@ -181,7 +183,7 @@ DevDeck/
 │   │   ├── process/        # 进程生命周期、Win32 Job Object、双上限日志缓冲
 │   │   ├── terminal/       # ConPTY 封装与单次 UAC 提权宿主管理
 │   │   ├── scanner.rs      # 多语言项目自动探测与 Monorepo 寻锁
-│   │   ├── ports.rs        # 双栈端口监听扫描、安全查杀与局域网信息
+│   │   ├── ports.rs        # 双栈端口监听扫描、主端口选举与三重防误杀查杀
 │   │   ├── git.rs          # Git 仓库状态、变更与提交历史读取
 │   │   ├── env_win.rs      # Windows 注册表环境变量刷新与 IDE 探测
 │   │   ├── config.rs       # 配置与窗口几何信息原子落盘

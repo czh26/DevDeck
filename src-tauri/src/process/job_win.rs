@@ -389,8 +389,10 @@ mod win_impl {
         );
         let mut cmd_w = to_wide_null(&cmd_str);
 
-        let mut si = STARTUPINFOW::default();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
         let mut pi = PROCESS_INFORMATION::default();
 
         unsafe {
@@ -542,7 +544,7 @@ mod win_impl {
                 &mut attr_size,
             );
         }
-        let mut attr_buf = vec![0u64; (attr_size + 7) / 8];
+        let mut attr_buf = vec![0u64; attr_size.div_ceil(8)];
         let attr_list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut c_void);
 
         if let Err(e) = unsafe { InitializeProcThreadAttributeList(attr_list, 2, 0, &mut attr_size) } {
@@ -666,8 +668,10 @@ mod win_impl {
         let cwd_w = to_wide_null(&cwd.to_string_lossy());
         let env_block = env.to_utf16_env_block();
 
-        let mut si = STARTUPINFOW::default();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
         let mut pi = PROCESS_INFORMATION::default();
         let creation_flags = if resolved.is_batch {
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
@@ -719,21 +723,23 @@ mod win_impl {
         let params_w = to_wide_null(&resolved.parameters);
         let cwd_w = to_wide_null(&cwd.to_string_lossy());
 
-        let mut sei = SHELLEXECUTEINFOW::default();
-        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-        sei.lpVerb = PCWSTR(verb_w.as_ptr());
-        sei.lpFile = PCWSTR(file_w.as_ptr());
-        sei.lpParameters = if resolved.parameters.is_empty() {
-            PCWSTR::null()
-        } else {
-            PCWSTR(params_w.as_ptr())
-        };
-        sei.lpDirectory = PCWSTR(cwd_w.as_ptr());
-        sei.nShow = if resolved.is_batch {
-            SW_HIDE.0
-        } else {
-            SW_SHOWNORMAL.0
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: if resolved.parameters.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(params_w.as_ptr())
+            },
+            lpDirectory: PCWSTR(cwd_w.as_ptr()),
+            nShow: if resolved.is_batch {
+                SW_HIDE.0
+            } else {
+                SW_SHOWNORMAL.0
+            },
+            ..Default::default()
         };
 
         unsafe { ShellExecuteExW(&mut sei) }.map_err(|err| {

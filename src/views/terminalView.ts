@@ -1,8 +1,9 @@
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type ILink } from "@xterm/xterm";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { ILink, Terminal } from "@xterm/xterm";
 import {
   api,
   type GitSummary,
+  type ProjectConfig,
   type ShellInfo,
   type TerminalHostStatus,
   type TerminalStreamPayload,
@@ -37,20 +38,24 @@ export class TerminalView {
   private callbacks: TerminalViewCallbacks;
   private term: Terminal | null = null;
   private fitAddon: FitAddon | null = null;
+  private xtermInitPromise: Promise<Terminal> | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeRafId: number | null = null;
+  private ptyResizeDebounceId: number | null = null;
+  private lastSyncedPtySize: { projectId: string; cols: number; rows: number } | null = null;
 
   private hostStatus: TerminalHostStatus | null = null;
   private attachedProjectId: string | null = null;
+  private lastProjectContextKey = "";
   private sessionRunning = false;
   private starting = false;
+  private disposed = false;
   private attachSeq = 0;
   private branchReqSeq = 0;
   private branchRefreshTimerId: number | null = null;
   private lastKnownBranchKey = "";
   private syncQueued = false;
   private ctrlPressed = false;
-  private hoveredLink: ILink | null = null;
   private cleanupModifierListeners: (() => void) | null = null;
   private unsubscribeTheme: (() => void) | null = null;
 
@@ -60,6 +65,9 @@ export class TerminalView {
 
     store.onSelection(() => {
       this.scheduleSync();
+    });
+    store.onConfig(() => {
+      this.handleConfigUpdated();
     });
     store.onTab(() => {
       this.scheduleSync();
@@ -73,6 +81,20 @@ export class TerminalView {
         this.term.options.theme = buildXtermTheme(themeId);
       }
     });
+  }
+
+  private handleConfigUpdated(): void {
+    const active = store.getActiveProject();
+    const nextKey = getProjectTerminalContextKey(active);
+    if (nextKey === this.lastProjectContextKey) return;
+    this.lastProjectContextKey = nextKey;
+    if (!active) return;
+
+    this.cwdEl.textContent = active.cwd;
+    this.cwdEl.title = active.cwd;
+    if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab === "terminal") {
+      void this.probeProjectGitBranch();
+    }
   }
 
   private scheduleSync(): void {
@@ -100,6 +122,10 @@ export class TerminalView {
 
     this.clearBtnEl.addEventListener("click", () => {
       this.term?.clear();
+      const pid = this.attachedProjectId ?? store.uiState.activeProjectId;
+      if (pid) {
+        void api.clearTerminalBuffer(pid).catch(() => {});
+      }
       this.term?.focus();
     });
 
@@ -135,6 +161,14 @@ export class TerminalView {
       }
     });
 
+    this.xtermHostEl.addEventListener(
+      "mousemove",
+      (ev) => {
+        this.setCtrlPressed(ev.ctrlKey || ev.metaKey);
+      },
+      { passive: true }
+    );
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === "Control" || ev.key === "Meta" || ev.ctrlKey || ev.metaKey) {
         this.setCtrlPressed(true);
@@ -168,9 +202,7 @@ export class TerminalView {
   private setCtrlPressed(pressed: boolean): void {
     if (this.ctrlPressed === pressed) return;
     this.ctrlPressed = pressed;
-    if (this.hoveredLink?.decorations) {
-      this.hoveredLink.decorations.pointerCursor = pressed;
-    }
+    this.xtermHostEl.classList.toggle("is-ctrl-pressed", pressed);
   }
 
   private async openTerminalUrl(rawUrl: string): Promise<void> {
@@ -183,115 +215,137 @@ export class TerminalView {
     }
   }
 
-  private ensureXtermInitialized(): Terminal {
+  private ensureXtermInitialized(): Promise<Terminal> {
     if (this.term) {
-      return this.term;
+      return Promise.resolve(this.term);
+    }
+    if (this.xtermInitPromise) {
+      return this.xtermInitPromise;
     }
 
-    const term = new Terminal({
-      fontFamily: '"Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace',
-      fontSize: 12.5,
-      lineHeight: 1.45,
-      letterSpacing: 0,
-      cursorBlink: true,
-      cursorStyle: "bar",
-      scrollback: 5000,
-      allowProposedApi: false,
-      theme: buildXtermTheme(getCurrentThemeId()),
-      linkHandler: {
-        activate: (event, text) => {
-          if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
-            return;
-          }
-          event.preventDefault();
-          void this.openTerminalUrl(text);
+    this.xtermInitPromise = (async () => {
+      const [{ Terminal: TerminalCtor }, { FitAddon: FitAddonCtor }] = await Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+      ]);
+
+      if (this.disposed) {
+        throw new Error("终端视图已销毁");
+      }
+
+      const term = new TerminalCtor({
+        fontFamily: '"Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace',
+        fontSize: 12.5,
+        lineHeight: 1.45,
+        letterSpacing: 0,
+        cursorBlink: true,
+        cursorStyle: "bar",
+        scrollback: 5000,
+        minimumContrastRatio: 4.5,
+        allowProposedApi: false,
+        theme: buildXtermTheme(getCurrentThemeId()),
+        linkHandler: {
+          activate: (event, text) => {
+            if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
+              return;
+            }
+            event.preventDefault();
+            void this.openTerminalUrl(text);
+          },
         },
-      },
-    });
+      });
 
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(this.xtermHostEl);
+      const fitAddon = new FitAddonCtor();
+      term.loadAddon(fitAddon);
+      term.open(this.xtermHostEl);
 
-    // Ctrl + Left Click on plain/ANSI-colored HTTP(S) URLs inside xterm buffer
-    term.registerLinkProvider({
-      provideLinks: (bufferLineNumber, callback) => {
-        callback(this.detectTerminalLinks(term, bufferLineNumber));
-      },
-    });
+      // Ctrl + Left Click on plain/ANSI-colored HTTP(S) URLs inside xterm buffer
+      term.registerLinkProvider({
+        provideLinks: (bufferLineNumber, callback) => {
+          callback(this.detectTerminalLinks(term, bufferLineNumber));
+        },
+      });
 
-    // Register OSC 633 shell-integration handler emitted by PowerShell prompt:
-    // `\x1b]633;DevDeckGit=<branch>|<dirty>|<cwd>\x07`
-    term.parser.registerOscHandler(633, (data: string) => {
-      if (data.startsWith("DevDeckGit=")) {
-        const payload = data.slice("DevDeckGit=".length);
-        const parts = payload.split("|");
-        const branch = (parts[0] ?? "").trim();
-        const dirty = (parts[1] ?? "").trim() === "*";
-        const cwd = parts.slice(2).join("|").trim();
-        this.applyLiveBranchDisplay(branch || null, dirty);
-        if (cwd) {
-          this.cwdEl.textContent = cwd;
-          this.cwdEl.title = cwd;
+      // Register OSC 633 shell-integration handler emitted by PowerShell prompt:
+      // `\x1b]633;DevDeckGit=<branch>|<dirty>|<cwd>\x07`
+      term.parser.registerOscHandler(633, (data: string) => {
+        if (data.startsWith("DevDeckGit=")) {
+          const payload = data.slice("DevDeckGit=".length);
+          const parts = payload.split("|");
+          const branch = (parts[0] ?? "").trim();
+          const dirty = (parts[1] ?? "").trim() === "*";
+          const cwd = parts.slice(2).join("|").trim();
+          this.applyLiveBranchDisplay(branch || null, dirty);
+          if (cwd) {
+            this.cwdEl.textContent = cwd;
+            this.cwdEl.title = cwd;
+          }
+          const key = `${branch}|${dirty ? "1" : "0"}`;
+          if (key !== this.lastKnownBranchKey) {
+            this.lastKnownBranchKey = key;
+            this.callbacks.onBranchDetected?.();
+          }
         }
-        const key = `${branch}|${dirty ? "1" : "0"}`;
-        if (key !== this.lastKnownBranchKey) {
-          this.lastKnownBranchKey = key;
-          this.callbacks.onBranchDetected?.();
+        return true;
+      });
+
+      // Forward interactive keystrokes to the elevated ConPTY backend
+      term.onData((data) => {
+        const pid = this.attachedProjectId;
+        if (!pid || !this.sessionRunning) return;
+        void api.writeTerminalInput(pid, data).catch(() => {});
+
+        // For CMD / Git Bash (without OSC 633), refresh live Git branch shortly after Enter
+        if (data.includes("\r") || data.includes("\n")) {
+          this.scheduleBranchProbe(550);
         }
-      }
-      return true;
-    });
+      });
 
-    // Forward interactive keystrokes to the elevated ConPTY backend
-    term.onData((data) => {
-      const pid = this.attachedProjectId;
-      if (!pid || !this.sessionRunning) return;
-      void api.writeTerminalInput(pid, data).catch(() => {});
-
-      // For CMD / Git Bash (without OSC 633), refresh live Git branch shortly after Enter
-      if (data.includes("\r") || data.includes("\n")) {
-        this.scheduleBranchProbe(550);
-      }
-    });
-
-    // Windows-friendly Ctrl+C (copy if selection, else SIGINT) & Ctrl+V paste
-    term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
-      if (ev.type !== "keydown") return true;
-      const key = ev.key.toLowerCase();
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "c") {
-        if (term.hasSelection()) {
-          const sel = term.getSelection();
-          term.clearSelection();
-          void copyToClipboard(sel);
+      // Windows-friendly Ctrl+C (copy if selection, else SIGINT) & Ctrl+V paste
+      term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
+        if (ev.type !== "keydown") return true;
+        const key = ev.key.toLowerCase();
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "c") {
+          if (term.hasSelection()) {
+            const sel = term.getSelection();
+            term.clearSelection();
+            void copyToClipboard(sel);
+            return false;
+          }
+          return true;
+        }
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "v") {
+          void this.pasteClipboardIntoTerminal();
           return false;
         }
         return true;
-      }
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "v") {
-        void this.pasteClipboardIntoTerminal();
-        return false;
-      }
-      return true;
-    });
-
-    // ResizeObserver automatically reflows xterm + ConPTY when window or pane resizes
-    const ro = new ResizeObserver(() => {
-      if (store.uiState.activeTab !== "workspace" || store.uiState.consoleSubTab !== "terminal") {
-        return;
-      }
-      if (this.resizeRafId !== null) return;
-      this.resizeRafId = window.requestAnimationFrame(() => {
-        this.resizeRafId = null;
-        this.fitAndSyncPtySize();
       });
-    });
-    ro.observe(this.xtermHostEl);
 
-    this.term = term;
-    this.fitAddon = fitAddon;
-    this.resizeObserver = ro;
-    return term;
+      // ResizeObserver reflows xterm canvas per frame while debouncing Win32 ConPTY resize by 70ms
+      // so sidebar collapse transitions never spam PSReadLine prompt redraws.
+      const ro = new ResizeObserver(() => {
+        if (store.uiState.activeTab !== "workspace" || store.uiState.consoleSubTab !== "terminal") {
+          return;
+        }
+        if (this.resizeRafId !== null) return;
+        this.resizeRafId = window.requestAnimationFrame(() => {
+          this.resizeRafId = null;
+          this.fitCanvasOnly();
+          this.scheduleDebouncedPtyResize(70);
+        });
+      });
+      ro.observe(this.xtermHostEl);
+
+      this.term = term;
+      this.fitAddon = fitAddon;
+      this.resizeObserver = ro;
+      return term;
+    })().catch((err) => {
+      this.xtermInitPromise = null;
+      throw err;
+    });
+
+    return this.xtermInitPromise;
   }
 
   private async pasteClipboardIntoTerminal(): Promise<void> {
@@ -306,7 +360,7 @@ export class TerminalView {
     }
   }
 
-  private fitAndSyncPtySize(): { cols: number; rows: number } {
+  private fitCanvasOnly(): { cols: number; rows: number } {
     if (!this.term || !this.fitAddon) {
       return { cols: 110, rows: 28 };
     }
@@ -317,9 +371,47 @@ export class TerminalView {
     }
     const cols = Math.max(24, this.term.cols || 110);
     const rows = Math.max(8, this.term.rows || 28);
-    if (this.attachedProjectId && this.sessionRunning) {
-      void api.resizeTerminal(this.attachedProjectId, cols, rows).catch(() => {});
+    return { cols, rows };
+  }
+
+  private syncPtySizeNow(cols: number, rows: number): void {
+    const pid = this.attachedProjectId;
+    if (!pid || !this.sessionRunning) return;
+    if (
+      this.lastSyncedPtySize &&
+      this.lastSyncedPtySize.projectId === pid &&
+      this.lastSyncedPtySize.cols === cols &&
+      this.lastSyncedPtySize.rows === rows
+    ) {
+      return;
     }
+    this.lastSyncedPtySize = { projectId: pid, cols, rows };
+    void api.resizeTerminal(pid, cols, rows).catch(() => {});
+  }
+
+  private clearDebouncedPtyResize(): void {
+    if (this.ptyResizeDebounceId !== null) {
+      window.clearTimeout(this.ptyResizeDebounceId);
+      this.ptyResizeDebounceId = null;
+    }
+  }
+
+  private scheduleDebouncedPtyResize(delayMs: number): void {
+    this.clearDebouncedPtyResize();
+    this.ptyResizeDebounceId = window.setTimeout(() => {
+      this.ptyResizeDebounceId = null;
+      if (store.uiState.activeTab !== "workspace" || store.uiState.consoleSubTab !== "terminal") {
+        return;
+      }
+      const { cols, rows } = this.fitCanvasOnly();
+      this.syncPtySizeNow(cols, rows);
+    }, delayMs);
+  }
+
+  private fitAndSyncPtySize(): { cols: number; rows: number } {
+    this.clearDebouncedPtyResize();
+    const { cols, rows } = this.fitCanvasOnly();
+    this.syncPtySizeNow(cols, rows);
     return { cols, rows };
   }
 
@@ -344,8 +436,10 @@ export class TerminalView {
     this.paneEl.classList.toggle("is-hidden", store.uiState.consoleSubTab !== "terminal");
 
     if (!isVisible) {
+      this.clearDebouncedPtyResize();
       if (this.attachedProjectId !== null) {
         this.attachedProjectId = null;
+        this.lastSyncedPtySize = null;
         await api.detachTerminalStream().catch(() => {});
       }
       return;
@@ -354,6 +448,7 @@ export class TerminalView {
     const project = store.getActiveProject();
     if (!project) return;
 
+    this.lastProjectContextKey = getProjectTerminalContextKey(project);
     this.cwdEl.textContent = project.cwd;
     this.cwdEl.title = project.cwd;
     this.lastKnownBranchKey = "";
@@ -460,17 +555,26 @@ export class TerminalView {
       : "正在连接管理员终端...";
     this.syncActionButtons();
 
-    // Ensure xterm is mounted so we can measure exact cols/rows
-    this.showTerminalSurface();
-    const term = this.ensureXtermInitialized();
-    const { cols, rows } = this.fitAndSyncPtySize();
-    const shell = this.shellSelectEl.value || store.uiState.terminalShell || "powershell";
-
-    if (forceRestart || this.attachedProjectId !== project.id) {
-      term.reset();
-    }
-
     try {
+      // Ensure xterm chunk is loaded & mounted so we can measure exact cols/rows
+      this.showTerminalSurface();
+      const term = await this.ensureXtermInitialized();
+      if (
+        seq !== this.attachSeq ||
+        store.uiState.activeTab !== "workspace" ||
+        store.uiState.consoleSubTab !== "terminal"
+      ) {
+        return;
+      }
+
+      const { cols, rows } = this.fitCanvasOnly();
+      const shell = this.shellSelectEl.value || store.uiState.terminalShell || "powershell";
+
+      if (forceRestart || this.attachedProjectId !== project.id) {
+        term.reset();
+        this.lastSyncedPtySize = null;
+      }
+
       const info = await api.startOrAttachTerminal(
         project.id,
         shell,
@@ -486,6 +590,7 @@ export class TerminalView {
       if (seq !== this.attachSeq) return;
 
       this.attachedProjectId = project.id;
+      this.lastSyncedPtySize = { projectId: project.id, cols, rows };
       this.sessionRunning = info.running;
       if (this.hostStatus) {
         this.hostStatus = { ...this.hostStatus, elevatedReady: true };
@@ -503,6 +608,7 @@ export class TerminalView {
       this.syncActionButtons();
 
       window.requestAnimationFrame(() => {
+        if (seq !== this.attachSeq) return;
         this.fitAndSyncPtySize();
         term.focus();
       });
@@ -527,7 +633,8 @@ export class TerminalView {
   }
 
   private handleStreamPayload(payload: TerminalStreamPayload): void {
-    const term = this.ensureXtermInitialized();
+    const term = this.term;
+    if (!term) return;
     switch (payload.type) {
       case "snapshot":
         term.reset();
@@ -688,7 +795,7 @@ export class TerminalView {
         text: m.url,
         decorations: {
           underline: true,
-          pointerCursor: this.ctrlPressed,
+          pointerCursor: true,
         },
         activate: (event, text) => {
           if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
@@ -698,23 +805,7 @@ export class TerminalView {
           void this.openTerminalUrl(text);
         },
         hover: (event) => {
-          this.hoveredLink = link;
-          const ctrl = event.ctrlKey || event.metaKey;
-          this.ctrlPressed = ctrl;
-          if (link.decorations) {
-            link.decorations.underline = true;
-            link.decorations.pointerCursor = ctrl;
-          }
-        },
-        leave: () => {
-          if (this.hoveredLink === link) {
-            this.hoveredLink = null;
-          }
-        },
-        dispose: () => {
-          if (this.hoveredLink === link) {
-            this.hoveredLink = null;
-          }
+          this.setCtrlPressed(event.ctrlKey || event.metaKey);
         },
       };
       links.push(link);
@@ -724,12 +815,22 @@ export class TerminalView {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clearDebouncedPtyResize();
+    if (this.resizeRafId !== null) {
+      window.cancelAnimationFrame(this.resizeRafId);
+      this.resizeRafId = null;
+    }
     this.cleanupModifierListeners?.();
     this.cleanupModifierListeners = null;
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
-    this.hoveredLink = null;
     this.resizeObserver?.disconnect();
     this.term?.dispose();
   }
+}
+
+function getProjectTerminalContextKey(proj: ProjectConfig | undefined): string {
+  if (!proj) return "";
+  return `${proj.id}\0${proj.cwd}\0${proj.extraPaths.join(";")}`;
 }

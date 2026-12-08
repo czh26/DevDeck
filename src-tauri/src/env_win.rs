@@ -82,7 +82,7 @@ impl WinEnvMap {
     /// sorted case-insensitively as `KEY=VALUE\0...KEY=VALUE\0\0` in UTF-16.
     pub fn to_utf16_env_block(&self) -> Vec<u16> {
         let mut pairs: Vec<(&str, &str)> = self.iter().collect();
-        pairs.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+        pairs.sort_by_key(|a| a.0.to_ascii_uppercase());
 
         let mut block: Vec<u16> = Vec::with_capacity(pairs.len() * 32);
         for (k, v) in pairs {
@@ -356,8 +356,8 @@ pub fn read_windows_registry_env() -> RegistryEnvSnapshot {
 
                 let u16_count = (data_len as usize) / 2;
                 let mut wide_val: Vec<u16> = Vec::with_capacity(u16_count);
-                for chunk in data_buf[..u16_count * 2].chunks_exact(2) {
-                    wide_val.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+                for &chunk in data_buf[..u16_count * 2].as_chunks::<2>().0 {
+                    wide_val.push(u16::from_le_bytes(chunk));
                 }
                 while wide_val.last() == Some(&0) {
                     wide_val.pop();
@@ -830,8 +830,10 @@ fn scan_uninstall_registry_ide_exes() -> Vec<(String, PathBuf)> {
         }
         let u16_count = (data_len as usize) / 2;
         let mut wide: Vec<u16> = buf[..u16_count * 2]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         while wide.last() == Some(&0) {
             wide.pop();
@@ -1065,7 +1067,8 @@ pub fn detect_installed_ides() -> Vec<DetectedIde> {
         };
 
     // 1. Direct desktop editors (preferring direct GUI `.exe`, including custom-drive PATH / registry resolution)
-    let direct_specs: &[(&str, &[&str], &[&str], &[&str], &[&str])] = &[
+    type DirectIdeSpec<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    let direct_specs: &[DirectIdeSpec<'_>] = &[
         (
             "VS Code",
             &["Programs\\Microsoft VS Code\\Code.exe"],
@@ -1152,11 +1155,11 @@ pub fn detect_installed_ides() -> Vec<DetectedIde> {
         }
         if !matched {
             for (reg_name, reg_exe) in &registry_ides {
-                if reg_name.eq_ignore_ascii_case(name) {
-                    if push_if_valid(name, reg_exe.clone(), "detected") {
-                        matched = true;
-                        break;
-                    }
+                if reg_name.eq_ignore_ascii_case(name)
+                    && push_if_valid(name, reg_exe.clone(), "detected")
+                {
+                    matched = true;
+                    break;
                 }
             }
         }
@@ -1216,11 +1219,11 @@ pub fn detect_installed_ides() -> Vec<DetectedIde> {
         }
         if !matched {
             for (reg_name, reg_exe) in &registry_ides {
-                if reg_name.eq_ignore_ascii_case(name) {
-                    if push_if_valid(name, reg_exe.clone(), "detected") {
-                        matched = true;
-                        break;
-                    }
+                if reg_name.eq_ignore_ascii_case(name)
+                    && push_if_valid(name, reg_exe.clone(), "detected")
+                {
+                    matched = true;
+                    break;
                 }
             }
         }

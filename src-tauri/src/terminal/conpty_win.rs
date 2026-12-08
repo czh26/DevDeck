@@ -278,7 +278,7 @@ mod win_impl {
 
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
-            if !self.0.is_invalid() && self.0 .0 != std::ptr::null_mut() {
+            if !self.0.is_invalid() && !self.0 .0.is_null() {
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -338,13 +338,15 @@ mod win_impl {
         let file_w = to_wide_null(&exe_path.to_string_lossy());
         let params_w = to_wide_null(&params);
 
-        let mut sei = SHELLEXECUTEINFOW::default();
-        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-        sei.lpVerb = PCWSTR(verb_w.as_ptr());
-        sei.lpFile = PCWSTR(file_w.as_ptr());
-        sei.lpParameters = PCWSTR(params_w.as_ptr());
-        sei.nShow = SW_HIDE.0;
+        let mut sei = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: PCWSTR(verb_w.as_ptr()),
+            lpFile: PCWSTR(file_w.as_ptr()),
+            lpParameters: PCWSTR(params_w.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
 
         unsafe { ShellExecuteExW(&mut sei) }.map_err(|err| {
             if err.code() == ERROR_CANCELLED.to_hresult() {
@@ -408,8 +410,10 @@ mod win_impl {
             .map_err(|e| format!("创建管道事件对象失败: {}", e))?;
         let ev_guard = OwnedHandle::new(ev);
 
-        let mut ov = OVERLAPPED::default();
-        ov.hEvent = ev_guard.raw();
+        let mut ov = OVERLAPPED {
+            hEvent: ev_guard.raw(),
+            ..Default::default()
+        };
 
         let connect_res = unsafe { ConnectNamedPipe(pipe.raw(), Some(&mut ov)) };
         match connect_res {
@@ -507,8 +511,10 @@ mod win_impl {
         let ev_guard = OwnedHandle::new(ev);
 
         while !data.is_empty() {
-            let mut ov = OVERLAPPED::default();
-            ov.hEvent = ev_guard.raw();
+            let mut ov = OVERLAPPED {
+                hEvent: ev_guard.raw(),
+                ..Default::default()
+            };
             let mut written: u32 = 0;
             let res = unsafe { WriteFile(pipe.raw(), Some(data), Some(&mut written), Some(&mut ov)) };
             match res {
@@ -533,8 +539,10 @@ mod win_impl {
         let ev_guard = OwnedHandle::new(ev);
 
         while !buf.is_empty() {
-            let mut ov = OVERLAPPED::default();
-            ov.hEvent = ev_guard.raw();
+            let mut ov = OVERLAPPED {
+                hEvent: ev_guard.raw(),
+                ..Default::default()
+            };
             let mut n: u32 = 0;
             let res = unsafe { ReadFile(pipe.raw(), Some(buf), Some(&mut n), Some(&mut ov)) };
             match res {
@@ -598,6 +606,16 @@ mod win_impl {
         });
     }
 
+    /// Spawn parameters for a new Windows ConPTY session.
+    pub struct ConPtySpawnOptions<'a> {
+        pub cwd: &'a Path,
+        pub shell: &'a str,
+        pub cols: u16,
+        pub rows: u16,
+        pub extra_paths: &'a [String],
+        pub project_env: &'a BTreeMap<String, String>,
+    }
+
     /// A live Windows ConPTY session backed by a Job Object.
     pub struct ConPtySession {
         hpc: Mutex<Option<HPCON>>,
@@ -611,12 +629,7 @@ mod win_impl {
 
     impl ConPtySession {
         pub fn spawn<FOut, FExit>(
-            cwd: &Path,
-            shell: &str,
-            cols: u16,
-            rows: u16,
-            extra_paths: &[String],
-            project_env: &BTreeMap<String, String>,
+            opts: ConPtySpawnOptions<'_>,
             on_output: FOut,
             on_exit: FExit,
         ) -> Result<Arc<Self>, String>
@@ -624,6 +637,14 @@ mod win_impl {
             FOut: Fn(&[u8]) + Send + 'static,
             FExit: FnOnce(Option<i32>) + Send + 'static,
         {
+            let ConPtySpawnOptions {
+                cwd,
+                shell,
+                cols,
+                rows,
+                extra_paths,
+                project_env,
+            } = opts;
             if !cwd.is_dir() {
                 return Err(format!("项目目录不存在: {}", cwd.display()));
             }
@@ -878,5 +899,6 @@ mod win_impl {
 pub use win_impl::{
     create_secure_pipe_server, is_current_process_elevated, open_and_verify_pipe_client,
     overlapped_read_exact, overlapped_write_all, spawn_elevated_pty_helper, spawn_parent_watchdog,
-    sync_read_exact, sync_write_all, wait_and_verify_pipe_client, ConPtySession, OwnedHandle,
+    sync_read_exact, sync_write_all, wait_and_verify_pipe_client, ConPtySession,
+    ConPtySpawnOptions, OwnedHandle,
 };

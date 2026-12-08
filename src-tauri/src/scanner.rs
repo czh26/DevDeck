@@ -635,15 +635,12 @@ fn scan_python_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
 }
 
 fn find_venv_python(dir: &Path) -> Option<PathBuf> {
-    for candidate in [
+    [
         dir.join(".venv").join("Scripts").join("python.exe"),
         dir.join("venv").join("Scripts").join("python.exe"),
-    ] {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
 }
 
 fn scan_docker_compose(cwd: &str, fallback_name: &str) -> ScannedProject {

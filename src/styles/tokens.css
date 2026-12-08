@@ -17,6 +17,26 @@
   --radius-sm: 9px;
   --radius-md: 12px;
   --radius-pill: 999px;
+
+  /* True Semantic ANSI Badge Backgrounds & Contrast-Safe Badge Inks (Shared Dark + Light) */
+  --ansi-on-bg-dark: #18181b;
+  --ansi-on-bg-light: #f8fafc;
+  --ansi-bg-0: #1f2937;
+  --ansi-bg-1: #be123c;
+  --ansi-bg-2: #15803d;
+  --ansi-bg-3: #b45309;
+  --ansi-bg-4: #1d4ed8;
+  --ansi-bg-5: #7e22ce;
+  --ansi-bg-6: #0e7490;
+  --ansi-bg-7: #e2e8f0;
+  --ansi-bg-8: #374151;
+  --ansi-bg-9: #be123c;
+  --ansi-bg-10: #15803d;
+  --ansi-bg-11: #b45309;
+  --ansi-bg-12: #2563eb;
+  --ansi-bg-13: #7e22ce;
+  --ansi-bg-14: #0e7490;
+  --ansi-bg-15: #f8fafc;
 }
 
 /* ==========================================================================
@@ -66,6 +86,7 @@
   --text-primary: #f7f7f9;     /* 17.89:1 on #0F0F12 */
   --text-secondary: #b0b0ba;   /*  8.85:1 on #0F0F12 */
   --text-muted: #848490;       /*  5.20:1 on #0F0F12 | 4.88:1 on #16161A */
+  --accent-soft-subtext: #d8dce4; /* >= 5.92:1 on all Dark --accent-soft surfaces */
 
   /* Semantic Status Signals (Strictly Independent of Theme Accent) */
   --signal-running: #34d399;
@@ -226,11 +247,12 @@
   --text-primary: #182026;     /* 15.63:1 */
   --text-secondary: #4b5862;   /*  6.93:1 */
   --text-muted: #5c6973;       /*  4.97:1 on #EDF1F5 */
+  --accent-soft-subtext: var(--text-secondary); /* >= 6.02:1 on all Light --accent-soft surfaces */
 
   /* Semantic Status Signals */
   --signal-running: #16a34a;
   --signal-running-text: #15803d;
-  --signal-running-bg: #daf5e4;   /* 4.57:1 */
+  --signal-running-bg: #dcfce7;   /* 4.57:1 */
   --signal-running-border: rgba(21, 128, 61, 0.18);
 
   --signal-warn: #b45309;
@@ -265,22 +287,22 @@
   --git-lane-4: #7e22ce;
   --git-lane-5: #be123c;
 
-  /* Calibrated Light ANSI 16-Color Terminal Palette (All Primary Signals >= 4.75:1) */
-  --ansi-0: #4b5563;
-  --ansi-1: #be123c;  /* 5.96:1 */
-  --ansi-2: #15803d;  /* 4.75:1 */
-  --ansi-3: #b45309;  /* 4.76:1 */
-  --ansi-4: #1d4ed8;  /* 6.35:1 */
-  --ansi-5: #7e22ce;
-  --ansi-6: #0e7490;  /* 5.08:1 */
+  /* Calibrated Light ANSI 16-Color Foreground Palette (All Signals >= 4.75:1 on Light Canvases) */
+  --ansi-0: #374151;
+  --ansi-1: #be123c;  /* 6.08:1 */
+  --ansi-2: #15803d;  /* 4.85:1 */
+  --ansi-3: #b45309;  /* 4.86:1 */
+  --ansi-4: #1d4ed8;  /* 6.48:1 */
+  --ansi-5: #7e22ce;  /* 6.76:1 */
+  --ansi-6: #0e7490;  /* 5.19:1 */
   --ansi-7: #1f2937;
-  --ansi-8: #6b7280;
-  --ansi-9: #e11d48;
-  --ansi-10: #16a34a;
-  --ansi-11: #d97706;
-  --ansi-12: #2563eb;
-  --ansi-13: #9333ea;
-  --ansi-14: #0891b2;
+  --ansi-8: #5c6470;  /* 5.46:1 */
+  --ansi-9: #be123c;  /* 6.08:1 */
+  --ansi-10: #15803d; /* 4.85:1 */
+  --ansi-11: #b45309; /* 4.86:1 */
+  --ansi-12: #2563eb; /* 4.85:1 */
+  --ansi-13: #7e22ce; /* 6.76:1 */
+  --ansi-14: #0e7490; /* 5.19:1 */
   --ansi-15: #111827;
 }
 

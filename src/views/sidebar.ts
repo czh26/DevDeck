@@ -32,6 +32,7 @@ export class SidebarView {
   private listEl: HTMLElement;
   private filterInput: HTMLInputElement;
   private callbacks: SidebarCallbacks;
+  private pendingQuickOps = new Set<string>();
 
   constructor(callbacks: SidebarCallbacks) {
     this.callbacks = callbacks;
@@ -359,14 +360,19 @@ export class SidebarView {
 
       if (action === "quick-toggle-project" && projectId) {
         ev.stopPropagation();
+        if (this.pendingQuickOps.has(projectId)) return;
         const st = store.getState(projectId);
+        if (st.status === "stopping") return;
+        this.pendingQuickOps.add(projectId);
         try {
           if (st.status === "running" || st.status === "starting") {
             await api.stopProject(projectId);
           } else {
             const res = await api.startProject(projectId, false);
             if (res.outcome === "conflict") {
+              store.updateProjectState(res.state);
               store.setActiveProject(projectId);
+              store.setActiveTab("workspace");
               showToast({
                 kind: "warn",
                 title: "端口冲突拦截",
@@ -376,6 +382,8 @@ export class SidebarView {
           }
         } catch (err) {
           showToast({ kind: "error", title: "操作失败", message: String(err) });
+        } finally {
+          this.pendingQuickOps.delete(projectId);
         }
         return;
       }
@@ -384,6 +392,7 @@ export class SidebarView {
     const card = target.closest<HTMLElement>(".project-card");
     if (card?.dataset.projectId) {
       store.setActiveProject(card.dataset.projectId);
+      store.setActiveTab("workspace");
     }
   }
 }

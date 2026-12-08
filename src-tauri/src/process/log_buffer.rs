@@ -797,6 +797,10 @@ impl ProjectLogBuffer {
         self.lines.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
     }
@@ -887,6 +891,10 @@ impl ProjectLogBuffer {
 
     fn classify_level(&mut self, stream: LogStream, raw_text: &str) -> LogLevel {
         if stream == LogStream::System {
+            self.in_error_stack = false;
+            if raw_text.contains('✖') {
+                return LogLevel::Error;
+            }
             if raw_text.contains('⚠') || raw_text.contains("失败") || raw_text.contains("冲突") {
                 return LogLevel::Warn;
             }
@@ -1150,5 +1158,34 @@ mod tests {
         let fail_wp = extract_line_insight(" ERROR  Failed to compile with 2 errors");
         assert!(!fail_wp.suppress_log);
         assert!(matches!(fail_wp.build_signal, Some(BuildSignal::Failed { .. })));
+    }
+
+    #[test]
+    fn test_system_stream_classifies_fatal_cross_as_error_and_warnings_as_warn() {
+        let mut buf = ProjectLogBuffer::new(200, 65_536);
+
+        let (start_line, _) = buf.record_line(LogStream::System, "▶ 启动命令: pnpm run dev".into(), false);
+        assert_eq!(start_line.level, LogLevel::Info);
+
+        let (stop_fallback, _) = buf.record_line(
+            LogStream::System,
+            "⚠ 解析自定义停止命令失败: 未找到可执行命令".into(),
+            false,
+        );
+        assert_eq!(stop_fallback.level, LogLevel::Warn);
+
+        let (spawn_err, _) = buf.record_line(
+            LogStream::System,
+            "✖ 启动失败: 未找到可执行命令 bad-cmd".into(),
+            false,
+        );
+        assert_eq!(spawn_err.level, LogLevel::Error);
+
+        let (crash_err, _) = buf.record_line(
+            LogStream::System,
+            "✖ 进程异常退出（退出码 1）".into(),
+            false,
+        );
+        assert_eq!(crash_err.level, LogLevel::Error);
     }
 }
