@@ -220,17 +220,11 @@ setInterval(() => {}, 60000);
             id: "grp_a".into(),
             name: "电商联调".into(),
             project_ids: vec!["api".into(), "web_a".into()],
-            wait_for_port_ready: false,
-            ready_timeout_ms: 5000,
-            startup_delay_ms: 50,
         },
         ProjectGroup {
             id: "grp_b".into(),
             name: "小程序联调".into(),
             project_ids: vec!["api".into(), "web_b".into()],
-            wait_for_port_ready: false,
-            ready_timeout_ms: 5000,
-            startup_delay_ms: 50,
         },
     ];
     store.save_config(&cfg).unwrap();
@@ -399,10 +393,10 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
     drop(blocker);
 }
 
-/// Verifies `start_group` with `waitForPortReady = true` triggers the next project
-/// immediately upon backend LISTEN without waiting out the full `readyTimeoutMs`.
+/// Verifies `start_group` launches all projects in order immediately without blocking
+/// on backend port LISTEN readiness.
 #[tokio::test]
-async fn test_start_group_wait_for_port_ready_triggers_immediately() {
+async fn test_start_group_launches_projects_immediately_without_waiting_for_port() {
     use std::net::TcpListener;
     use std::time::Instant;
 
@@ -411,7 +405,6 @@ async fn test_start_group_wait_for_port_ready_triggers_immediately() {
     let work_dir = tmp.path().join("work");
     fs::create_dir_all(&work_dir).unwrap();
 
-    // Reserve a free port number briefly to know an available port for backend
     let free_port = {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         l.local_addr().unwrap().port()
@@ -426,7 +419,7 @@ const http = require('http');
 const server = http.createServer((req, res) => res.end('api'));
 setTimeout(() => {{
   server.listen({}, '127.0.0.1', () => console.log('API READY http://127.0.0.1:{}'));
-}}, 250);
+}}, 800);
 process.on('SIGINT', () => server.close(() => process.exit(0)));
 "#,
             free_port, free_port
@@ -477,11 +470,8 @@ setInterval(() => {}, 60000);
     ];
     cfg.groups = vec![ProjectGroup {
         id: "grp_ready".into(),
-        name: "就绪编排测试".into(),
+        name: "一键启动测试".into(),
         project_ids: vec!["be".into(), "fe".into()],
-        wait_for_port_ready: true,
-        ready_timeout_ms: 15_000,
-        startup_delay_ms: 500,
     }];
     store.save_config(&cfg).unwrap();
 
@@ -492,15 +482,15 @@ setInterval(() => {}, 60000);
     pm.start_group("grp_ready").await.unwrap();
     let elapsed = t0.elapsed();
 
-    // Must complete way faster than the 15s readyTimeoutMs!
+    // Must launch both projects immediately without waiting for backend's 800ms delayed LISTEN
     assert!(
-        elapsed < Duration::from_secs(6),
-        "Expected waitForPortReady to trigger frontend immediately after LISTEN, took {:?}",
+        elapsed < Duration::from_secs(3),
+        "Expected start_group to launch projects immediately without port wait, took {:?}",
         elapsed
     );
 
     let snap = pm.get_workspace_snapshot().await;
-    assert_eq!(snap.states["be"].primary_port, Some(free_port));
+    assert!(snap.states["be"].status.is_active());
     assert!(snap.states["fe"].status.is_active());
 
     pm.stop_all_projects_gracefully().await;

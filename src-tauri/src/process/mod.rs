@@ -25,7 +25,7 @@ use crate::process::log_buffer::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
@@ -205,7 +205,6 @@ pub struct ProcessManager {
     active_log_sub: StdMutex<Option<ActiveLogSubscription>>,
     log_flush_notify: Arc<Notify>,
     group_tokens: StdMutex<HashMap<String, CancellationToken>>,
-    active_group_waiters: Arc<AtomicUsize>,
     is_window_open: Arc<AtomicBool>,
     port_poll_notify: Arc<Notify>,
     app_handle: StdMutex<Option<AppHandle>>,
@@ -239,7 +238,6 @@ impl ProcessManager {
             active_log_sub: StdMutex::new(None),
             log_flush_notify: Arc::new(Notify::new()),
             group_tokens: StdMutex::new(HashMap::new()),
-            active_group_waiters: Arc::new(AtomicUsize::new(0)),
             is_window_open: Arc::new(AtomicBool::new(false)),
             port_poll_notify: Arc::new(Notify::new()),
             app_handle: StdMutex::new(None),
@@ -280,22 +278,21 @@ impl ProcessManager {
             }
         });
 
-        // 2. Adaptive port poller: sleeps indefinitely (true 0% CPU) when window is closed AND no group is waiting
+        // 2. Adaptive port poller: sleeps indefinitely (true 0% CPU) when window is closed or no active projects
         let pm_port = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             loop {
                 let window_open = pm_port.is_window_open.load(Ordering::Acquire);
-                let group_waiting = pm_port.active_group_waiters.load(Ordering::Acquire) > 0;
                 let has_active = pm_port.has_any_active_projects();
 
-                if (!window_open && !group_waiting) || !has_active {
+                if !window_open || !has_active {
                     pm_port.port_poll_notify.notified().await;
                     continue;
                 }
 
                 pm_port.refresh_managed_project_ports().await;
 
-                let fast_cadence = group_waiting || pm_port.has_any_starting_projects();
+                let fast_cadence = pm_port.has_any_starting_projects();
                 let interval = if fast_cadence {
                     Duration::from_millis(250)
                 } else {
@@ -1772,11 +1769,10 @@ impl ProcessManager {
         }
     }
 
-    /// Smart group orchestration (`start_group`):
+    /// Group launch orchestration (`start_group`):
     /// - Supports CancellationToken & conflict/crash circuit breaker
     /// - Reuses already-running shared services without restarting them
-    /// - Triggers next service immediately on `waitForPortReady` LISTEN detection (with timeout fallback),
-    ///   or falls back to `startupDelayMs` for non-port workers/containers.
+    /// - Starts all projects in group order immediately without waiting for port readiness.
     pub async fn start_group(self: &Arc<Self>, group_id: &str) -> Result<(), String> {
         let group: ProjectGroup = {
             let cfg = self.config.read().await;
@@ -1795,24 +1791,6 @@ impl ProcessManager {
             }
         }
 
-        // RAII guard so background port monitor stays active at 250ms cadence during orchestration
-        struct WaiterGuard {
-            counter: Arc<AtomicUsize>,
-            notify: Arc<Notify>,
-        }
-        impl Drop for WaiterGuard {
-            fn drop(&mut self) {
-                self.counter.fetch_sub(1, Ordering::AcqRel);
-                self.notify.notify_one();
-            }
-        }
-        self.active_group_waiters.fetch_add(1, Ordering::AcqRel);
-        self.port_poll_notify.notify_one();
-        let _waiter_guard = WaiterGuard {
-            counter: Arc::clone(&self.active_group_waiters),
-            notify: Arc::clone(&self.port_poll_notify),
-        };
-
         let projects_map: HashMap<String, ProjectConfig> = {
             let cfg = self.config.read().await;
             cfg.projects
@@ -1821,8 +1799,7 @@ impl ProcessManager {
                 .collect()
         };
 
-        let total = group.project_ids.len();
-        for (idx, pid) in group.project_ids.iter().enumerate() {
+        for pid in &group.project_ids {
             if token.is_cancelled() {
                 break;
             }
@@ -1851,7 +1828,7 @@ impl ProcessManager {
                 Ok(StartResult::Conflict { conflict, .. }) => {
                     self.emit_toast(
                         "warn",
-                        format!("分组「{}」编排已熔断", group.name),
+                        format!("分组「{}」启动已中止", group.name),
                         format!("项目「{}」端口冲突：{}", pcfg.name, conflict.message),
                     );
                     break;
@@ -1860,55 +1837,10 @@ impl ProcessManager {
                 Err(err) => {
                     self.emit_toast(
                         "error",
-                        format!("分组「{}」编排中止", group.name),
+                        format!("分组「{}」启动中止", group.name),
                         format!("项目「{}」启动失败：{}", pcfg.name, err),
                     );
                     break;
-                }
-            }
-
-            // Wait before starting subsequent project
-            if idx + 1 < total {
-                if group.wait_for_port_ready && pcfg.expected_port.is_some() {
-                    let deadline = tokio::time::Instant::now()
-                        + Duration::from_millis(group.ready_timeout_ms.max(1000));
-                    loop {
-                        if token.is_cancelled() {
-                            break;
-                        }
-                        self.refresh_managed_project_ports().await;
-                        let (status, has_port) = {
-                            let entries = self.entries.lock().unwrap();
-                            entries
-                                .get(pid)
-                                .map(|e| (e.state.status, e.state.primary_port.is_some()))
-                                .unwrap_or((ProjectStatus::Stopped, false))
-                        };
-                        if status == ProjectStatus::Crashed || status == ProjectStatus::Stopped {
-                            self.emit_toast(
-                                "error",
-                                format!("分组「{}」编排已熔断", group.name),
-                                format!("前置服务「{}」启动期间异常退出", pcfg.name),
-                            );
-                            token.cancel();
-                            break;
-                        }
-                        if has_port {
-                            break;
-                        }
-                        if tokio::time::Instant::now() >= deadline {
-                            break;
-                        }
-                        tokio::select! {
-                            _ = tokio::time::sleep(Duration::from_millis(120)) => {}
-                            _ = token.cancelled() => { break; }
-                        }
-                    }
-                } else if group.startup_delay_ms > 0 {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(group.startup_delay_ms)) => {}
-                        _ = token.cancelled() => { break; }
-                    }
                 }
             }
         }

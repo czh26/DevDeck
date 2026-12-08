@@ -92,20 +92,6 @@ pub struct ProjectGroup {
     pub name: String,
     #[serde(default)]
     pub project_ids: Vec<String>,
-    #[serde(default = "default_true")]
-    pub wait_for_port_ready: bool,
-    #[serde(default = "default_ready_timeout_ms")]
-    pub ready_timeout_ms: u64,
-    #[serde(default = "default_startup_delay_ms")]
-    pub startup_delay_ms: u64,
-}
-
-fn default_ready_timeout_ms() -> u64 {
-    15_000
-}
-
-fn default_startup_delay_ms() -> u64 {
-    500
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -511,5 +497,23 @@ mod tests {
         });
         store.save_ui_state(&bad_ui).unwrap();
         assert!(store.load_ui_state().window.is_none());
+
+        // Legacy workspace.json containing removed port-ready trigger fields must still load cleanly
+        let legacy_json = r#"{
+            "version": 1,
+            "groups": [{
+                "id": "grp_legacy",
+                "name": "旧分组",
+                "projectIds": ["prj_1"],
+                "waitForPortReady": true,
+                "readyTimeoutMs": 15000,
+                "startupDelayMs": 500
+            }],
+            "projects": []
+        }"#;
+        let parsed: WorkspaceConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0].id, "grp_legacy");
+        assert_eq!(parsed.groups[0].project_ids, vec!["prj_1"]);
     }
 }

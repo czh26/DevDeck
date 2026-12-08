@@ -23,9 +23,6 @@ export interface ProjectGroup {
   id: string;
   name: string;
   projectIds: string[];
-  waitForPortReady: boolean;
-  readyTimeoutMs: number;
-  startupDelayMs: number;
 }
 
 export interface StopCommand {
