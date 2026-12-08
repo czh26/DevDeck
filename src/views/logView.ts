@@ -1,6 +1,5 @@
 import {
   api,
-  type LanQrInfo,
   type LogLine,
   type LogStreamPayload,
   type ProjectConfig,
@@ -18,8 +17,8 @@ import {
   getCssHighlightRegistry,
   showToast,
   statusLabel,
+  syncStatusGlyph,
 } from "../utils/dom";
-import { createQrSvgElement } from "../utils/qrcode";
 
 const HARD_DOM_LINE_CAP = 10_000;
 const INITIAL_SNAPSHOT_TAIL_LINES = 180;
@@ -35,15 +34,11 @@ export class LogView {
   private activeEl = byId("console-active");
   private nameEl = byId("detail-name");
   private statusPillEl = byId("detail-status-pill");
+  private statusIconEl = byId("detail-status-icon");
+  private statusTextEl = byId("detail-status-text");
   private uptimeEl = byId("detail-uptime");
-  private portChipEl = byId("detail-port-chip");
   private shiftBadgeEl = byId("detail-shift-badge");
   private cwdEl = byId("detail-cwd");
-  private urlWrapEl = byId("detail-url-wrap");
-  private urlBtnEl = byId<HTMLButtonElement>("btn-open-url");
-  private copyUrlBtn = byId<HTMLButtonElement>("btn-copy-url");
-  private lanQrBtn = byId<HTMLButtonElement>("btn-lan-qr");
-  private lanQrPopover = byId("lan-qr-popover");
   private buildProgressBarEl = byId("build-progress-bar");
   private buildProgressIndicatorEl = byId("build-progress-indicator");
   private buildProgressStageEl = byId("build-progress-stage");
@@ -56,18 +51,22 @@ export class LogView {
   private startBtn = byId<HTMLButtonElement>("btn-proj-start");
   private restartBtn = byId<HTMLButtonElement>("btn-proj-restart");
   private stopBtn = byId<HTMLButtonElement>("btn-proj-stop");
+  private stopBtnLabelEl = byId("btn-proj-stop-label");
   private editorBtn = byId<HTMLButtonElement>("btn-proj-editor");
   private explorerBtn = byId<HTMLButtonElement>("btn-proj-explorer");
   private editBtn = byId<HTMLButtonElement>("btn-proj-edit");
 
+  private logInlineControlsEl = byId("log-inline-controls");
   private viewportEl = byId("log-viewport");
+  private logEmptyGuideEl = byId("log-empty-guide");
+  private logEmptyCmdEl = byId("log-empty-cmd");
+  private logEmptyPortEl = byId("log-empty-port");
   private searchInput = byId<HTMLInputElement>("log-search-input");
   private searchCountEl = byId("log-search-count");
   private errorOnlyBtn = byId<HTMLButtonElement>("btn-log-error-only");
   private autoScrollBtn = byId<HTMLButtonElement>("btn-log-autoscroll");
   private copyErrorsBtn = byId<HTMLButtonElement>("btn-log-copy-errors");
   private clearBtn = byId<HTMLButtonElement>("btn-log-clear");
-  private statusbarCmdEl = byId("statusbar-cmd-preview");
 
   private callbacks: LogViewCallbacks;
   private subscribedProjectId: string | null = null;
@@ -84,7 +83,6 @@ export class LogView {
   private initialSnapshotWaiters: Array<() => void> = [];
   private readyHideTimerId: number | null = null;
   private dismissedReadyKeys = new Map<string, string>();
-  private qrOpen = false;
   private rawLinesMeta: Array<{ seq: number; level: string; text: string }> = [];
   private ctrlPressed = false;
   private linkMouseDown: { x: number; y: number; linkEl: HTMLElement } | null = null;
@@ -96,7 +94,6 @@ export class LogView {
     this.bindControls();
 
     store.onSelection(() => {
-      this.closeQrPopover();
       this.clearReadyHideTimer();
       this.scheduleHeaderRender();
       void this.syncSubscriptionForTab();
@@ -108,6 +105,7 @@ export class LogView {
       void this.syncSubscriptionForTab();
     });
     store.onSubTab(() => {
+      this.syncInlineControlsVisibility();
       void this.syncSubscriptionForTab();
     });
     store.onStateChange((st) => {
@@ -115,6 +113,12 @@ export class LogView {
         this.renderHeader();
       }
     });
+
+    this.syncInlineControlsVisibility();
+  }
+
+  private syncInlineControlsVisibility(): void {
+    this.logInlineControlsEl.classList.toggle("is-hidden", store.uiState.consoleSubTab !== "logs");
   }
 
   private scheduleHeaderRender(): void {
@@ -186,42 +190,6 @@ export class LogView {
     this.editBtn.addEventListener("click", () => {
       const p = store.getActiveProject();
       if (p) this.callbacks.onEditProject(p);
-    });
-
-    this.urlBtnEl.addEventListener("click", async () => {
-      const p = store.getActiveProject();
-      if (!p) return;
-      const url = store.getState(p.id).accessUrl;
-      if (!url) return;
-      await this.openUrlInBrowser(url);
-    });
-
-    this.copyUrlBtn.addEventListener("click", async () => {
-      const p = store.getActiveProject();
-      if (!p) return;
-      const url = store.getState(p.id).accessUrl;
-      if (url && (await copyToClipboard(url))) {
-        showToast({ kind: "success", title: "已复制地址", message: url }, 2200);
-      }
-    });
-
-    this.lanQrBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      if (this.qrOpen) {
-        this.closeQrPopover();
-      } else {
-        void this.openQrPopover();
-      }
-    });
-
-    document.addEventListener("click", (ev) => {
-      if (
-        this.qrOpen &&
-        !this.lanQrPopover.contains(ev.target as Node) &&
-        ev.target !== this.lanQrBtn
-      ) {
-        this.closeQrPopover();
-      }
     });
 
     // Event delegation for conflict self-heal action bar
@@ -316,7 +284,7 @@ export class LogView {
       this.errorOnly = !this.errorOnly;
       this.viewportEl.dataset.errorOnly = this.errorOnly ? "true" : "false";
       this.errorOnlyBtn.classList.toggle("is-error-on", this.errorOnly);
-      this.errorOnlyBtn.setAttribute("aria-pressed", String(this.errorOnly));
+      this.errorOnlyBtn.setAttribute("aria-checked", String(this.errorOnly));
       if (this.autoScroll) this.scheduleScrollToBottom();
     });
 
@@ -358,11 +326,6 @@ export class LogView {
     }
   }
 
-  closeQrPopover(): void {
-    this.qrOpen = false;
-    this.lanQrPopover.classList.add("is-hidden");
-  }
-
   focusSearch(): void {
     if (
       store.uiState.activeTab === "workspace" &&
@@ -380,6 +343,28 @@ export class LogView {
     await api.clearProjectLogs(p.id);
   }
 
+  async triggerStartOrRestartActive(): Promise<void> {
+    const p = store.getActiveProject();
+    if (!p) return;
+    const st = store.getState(p.id);
+    if (st.status === "stopping") return;
+    try {
+      const res =
+        st.status === "running" || st.status === "starting"
+          ? await api.restartProject(p.id)
+          : await api.startProject(p.id, false);
+      if (res.outcome === "conflict") {
+        store.updateProjectState(res.state);
+      }
+    } catch (err) {
+      showToast({
+        kind: "error",
+        title: st.status === "running" || st.status === "starting" ? "重启失败" : "启动失败",
+        message: String(err),
+      });
+    }
+  }
+
   tickUptime(): void {
     if (document.hidden) return;
     const p = store.getActiveProject();
@@ -388,7 +373,9 @@ export class LogView {
     let next = "";
     if (st.startedAtMs && (st.status === "running" || st.status === "starting")) {
       next = formatDuration(st.startedAtMs);
-    } else if (st.lastExitCode !== null && (st.status === "stopped" || st.status === "crashed")) {
+    } else if (st.lastExitCode !== null && st.status === "crashed") {
+      next = `(${st.lastExitCode})`;
+    } else if (st.lastExitCode !== null && st.status === "stopped" && st.lastExitCode !== 0) {
       next = `退出码 ${st.lastExitCode}`;
     }
     if (this.uptimeEl.textContent !== next) {
@@ -430,7 +417,6 @@ export class LogView {
   }
 
   async syncActiveProject(): Promise<void> {
-    this.closeQrPopover();
     this.renderHeader();
     await this.syncSubscriptionForTab();
   }
@@ -473,37 +459,25 @@ export class LogView {
     if (!project) {
       this.emptyEl.classList.remove("is-hidden");
       this.activeEl.classList.add("is-hidden");
-      this.statusbarCmdEl.textContent = "Ctrl+F 搜索日志 · Ctrl+L 清屏";
+      this.logEmptyGuideEl.classList.add("is-hidden");
       return;
     }
 
     this.emptyEl.classList.add("is-hidden");
     this.activeEl.classList.remove("is-hidden");
+    this.syncInlineControlsVisibility();
 
     const state = store.getState(project.id);
     this.nameEl.textContent = project.name;
-    this.statusPillEl.textContent = statusLabel(state.status);
     this.statusPillEl.setAttribute("data-status", state.status);
+    syncStatusGlyph(this.statusIconEl, state.status);
+    this.statusTextEl.textContent = statusLabel(state.status);
     this.cwdEl.textContent = project.cwd;
     this.cwdEl.title = project.cwd;
     const adminTag = store.config.settings.openEditorAsAdmin ? "管理员权限 · " : "";
     this.editorBtn.title = `在 IDE 中打开（${adminTag}全局设置：${store.config.settings.defaultEditor || "code"}）`;
 
-    if (store.uiState.consoleSubTab === "logs") {
-      this.statusbarCmdEl.textContent = `${project.command} ${project.args.join(" ")}`.trim();
-    }
-
     this.tickUptime();
-
-    if (state.primaryPort) {
-      this.portChipEl.textContent = `实测 :${state.primaryPort}`;
-      this.portChipEl.classList.remove("is-hidden");
-    } else if (project.expectedPort) {
-      this.portChipEl.textContent = `期望 :${project.expectedPort}`;
-      this.portChipEl.classList.remove("is-hidden");
-    } else {
-      this.portChipEl.classList.add("is-hidden");
-    }
 
     if (state.portShifted && project.expectedPort && state.primaryPort) {
       this.shiftBadgeEl.textContent = `⚠ 端口偏移 ${project.expectedPort} → ${state.primaryPort}`;
@@ -512,25 +486,42 @@ export class LogView {
       this.shiftBadgeEl.classList.add("is-hidden");
     }
 
-    if (state.accessUrl) {
-      this.urlBtnEl.textContent = state.accessUrl;
-      this.urlWrapEl.classList.remove("is-hidden");
-    } else {
-      this.urlWrapEl.classList.add("is-hidden");
-      this.closeQrPopover();
-    }
-
-    // Buttons visibility by 5-state machine
+    // Strict Single-Prominent-Button Budget (Start <-> Stop toggle on rightmost CTA)
     const isActive = state.status === "running" || state.status === "starting";
     const isStopping = state.status === "stopping";
     this.startBtn.classList.toggle("is-hidden", isActive || isStopping);
-    this.restartBtn.classList.toggle("is-hidden", !isActive);
     this.stopBtn.classList.toggle("is-hidden", !isActive && !isStopping);
     this.stopBtn.disabled = isStopping;
+    this.stopBtnLabelEl.textContent = isStopping ? "停止中..." : "停止";
+    this.stopBtn.title = isStopping ? "正在停止服务..." : "优雅停止服务";
+    this.restartBtn.classList.toggle("is-hidden", !isActive);
     this.restartBtn.disabled = isStopping;
 
     this.renderBuildProgress(project, state);
     this.renderConflictBar(project, state);
+    this.syncLogEmptyGuide();
+  }
+
+  private syncLogEmptyGuide(): void {
+    const project = store.getActiveProject();
+    if (!project) {
+      this.logEmptyGuideEl.classList.add("is-hidden");
+      return;
+    }
+    const state = store.getState(project.id);
+    const isStoppedLike = state.status === "stopped" || state.status === "crashed";
+    const shouldShow = isStoppedLike && this.rawLinesMeta.length === 0;
+    this.logEmptyGuideEl.classList.toggle("is-hidden", !shouldShow);
+    if (!shouldShow) return;
+
+    const cmdPreview = `${project.command} ${project.args.join(" ")}`.trim();
+    this.logEmptyCmdEl.textContent = cmdPreview || project.command;
+    if (project.expectedPort) {
+      this.logEmptyPortEl.textContent = `期望端口 :${project.expectedPort}`;
+      this.logEmptyPortEl.classList.remove("is-hidden");
+    } else {
+      this.logEmptyPortEl.classList.add("is-hidden");
+    }
   }
 
   private clearReadyHideTimer(): void {
@@ -751,98 +742,6 @@ export class LogView {
     }
   }
 
-  private async openQrPopover(): Promise<void> {
-    const project = store.getActiveProject();
-    if (!project) return;
-    this.qrOpen = true;
-    this.lanQrPopover.classList.remove("is-hidden");
-    this.lanQrPopover.replaceChildren(
-      createEl("div", { className: "field-hint", text: "正在筛选物理局域网网卡并探测可达性..." })
-    );
-
-    try {
-      const info = await api.getLanQrInfo(project.id);
-      if (!this.qrOpen) return;
-      this.renderQrPopoverContent(info);
-    } catch (err) {
-      this.lanQrPopover.replaceChildren(
-        createEl("div", { className: "qr-warning", text: `获取局域网信息失败: ${String(err)}` })
-      );
-    }
-  }
-
-  private renderQrPopoverContent(info: LanQrInfo): void {
-    const frag = document.createDocumentFragment();
-
-    if (info.bindWarning) {
-      frag.appendChild(createEl("div", { className: "qr-warning", text: info.bindWarning }));
-    }
-
-    if (!info.port || info.adapters.length === 0) {
-      this.lanQrPopover.replaceChildren(frag);
-      return;
-    }
-
-    let selectedIdx = 0;
-
-    const svgHost = createEl("div", { className: "qr-svg-wrap" });
-    const urlRow = createEl("div", { className: "qr-url-row" });
-    const urlSpan = createEl("span");
-    const copyBtn = createEl("button", {
-      className: "btn btn-ghost btn-xs",
-      text: "复制",
-      attrs: { type: "button" },
-    });
-    urlRow.appendChild(urlSpan);
-    urlRow.appendChild(copyBtn);
-
-    const renderAdapter = (idx: number) => {
-      selectedIdx = idx;
-      const adapter = info.adapters[selectedIdx];
-      const url = `${info.scheme}://${adapter.ip}:${info.port}`;
-      urlSpan.textContent = url;
-      try {
-        svgHost.replaceChildren(createQrSvgElement(url, 184));
-      } catch (e) {
-        svgHost.replaceChildren(createEl("div", { className: "qr-warning", text: String(e) }));
-      }
-    };
-
-    copyBtn.addEventListener("click", async () => {
-      const adapter = info.adapters[selectedIdx];
-      const url = `${info.scheme}://${adapter.ip}:${info.port}`;
-      if (await copyToClipboard(url)) {
-        showToast({ kind: "success", title: "已复制局域网地址", message: url }, 2000);
-      }
-    });
-
-    if (info.adapters.length > 1) {
-      const select = createEl("select", { className: "select input-sm" });
-      info.adapters.forEach((ad, i) => {
-        const opt = createEl("option", {
-          text: `[${ad.kind}] ${ad.ip} (${ad.name})`,
-          attrs: { value: String(i) },
-        });
-        select.appendChild(opt);
-      });
-      select.addEventListener("change", () => renderAdapter(Number(select.value)));
-      frag.appendChild(select);
-    } else {
-      const ad = info.adapters[0];
-      frag.appendChild(
-        createEl("div", {
-          className: "field-hint",
-          text: `${ad.kind} · ${ad.name} (${ad.ip})`,
-        })
-      );
-    }
-
-    renderAdapter(0);
-    frag.appendChild(svgHost);
-    frag.appendChild(urlRow);
-    this.lanQrPopover.replaceChildren(frag);
-  }
-
   private handleLogPayload(payload: LogStreamPayload): void {
     switch (payload.type) {
       case "snapshot":
@@ -882,12 +781,14 @@ export class LogView {
     this.viewportEl.replaceChildren();
     this.rawLinesMeta = [];
     this.clearSearchHighlights();
+    this.syncLogEmptyGuide();
   }
 
   private mountSnapshotLines(lines: LogLine[]): void {
     this.clearViewportDom();
     if (lines.length === 0) {
       this.setAutoScroll(true);
+      this.syncLogEmptyGuide();
       return;
     }
 
@@ -897,6 +798,7 @@ export class LogView {
       level: l.level,
       text: l.text,
     }));
+    this.syncLogEmptyGuide();
 
     // Tail-first mount: render the visible tail immediately (~1ms) so window open & project
     // switching never stall on 3000-line Flexbox layout, then prepend older history in idle slices.
@@ -1026,6 +928,7 @@ export class LogView {
       this.rawLinesMeta.push({ seq: line.seq, level: line.level, text: line.text });
     }
     this.viewportEl.appendChild(frag);
+    this.syncLogEmptyGuide();
     this.trimDomNodes();
 
     if (this.autoScroll) {
@@ -1108,8 +1011,10 @@ export class LogView {
   private setAutoScroll(enabled: boolean): void {
     this.autoScroll = enabled;
     this.autoScrollBtn.classList.toggle("is-on", enabled);
-    this.autoScrollBtn.textContent = enabled ? "自动滚动 ✓" : "自动滚动 (已暂停)";
-    this.autoScrollBtn.setAttribute("aria-pressed", String(enabled));
+    this.autoScrollBtn.setAttribute("aria-checked", String(enabled));
+    this.autoScrollBtn.title = enabled
+      ? "有新日志时自动滚动到底部（已开启）"
+      : "自动滚动已暂停（滚动回底部或点击恢复）";
     if (enabled) {
       // Trim excess nodes buffered while scroll-locked and jump to bottom
       this.trimDomNodes();

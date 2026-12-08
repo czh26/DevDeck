@@ -9,32 +9,8 @@ import {
 } from "../api/tauri";
 import { store } from "../store";
 import { byId, copyToClipboard, createEl, showToast } from "../utils/dom";
+import { buildXtermTheme, getCurrentThemeId, onThemeChange } from "../utils/theme";
 import { findHttpUrls, normalizeExternalUrl } from "../utils/url";
-
-const XTERM_THEME = {
-  background: "#080b14",
-  foreground: "#f1f5ff",
-  cursor: "#67d8ff",
-  cursorAccent: "#080b14",
-  selectionBackground: "rgba(124, 164, 255, 0.32)",
-  selectionInactiveBackground: "rgba(124, 164, 255, 0.16)",
-  black: "#64748b",
-  red: "#fb7185",
-  green: "#34e6a8",
-  yellow: "#fbbf24",
-  blue: "#7ca4ff",
-  magenta: "#c49bff",
-  cyan: "#67d8ff",
-  white: "#e2e8f0",
-  brightBlack: "#8091b0",
-  brightRed: "#fda4af",
-  brightGreen: "#6ee7b7",
-  brightYellow: "#fde68a",
-  brightBlue: "#a5c0ff",
-  brightMagenta: "#ddd6fe",
-  brightCyan: "#a5f3fc",
-  brightWhite: "#ffffff",
-};
 
 export interface TerminalViewCallbacks {
   onBranchDetected?: () => void;
@@ -57,7 +33,6 @@ export class TerminalView {
   private authBtnEl = byId<HTMLButtonElement>("btn-term-authorize");
   private xtermWrapEl = byId("term-xterm-wrap");
   private xtermHostEl = byId("term-xterm-host");
-  private statusbarCmdEl = byId("statusbar-cmd-preview");
 
   private callbacks: TerminalViewCallbacks;
   private term: Terminal | null = null;
@@ -77,6 +52,7 @@ export class TerminalView {
   private ctrlPressed = false;
   private hoveredLink: ILink | null = null;
   private cleanupModifierListeners: (() => void) | null = null;
+  private unsubscribeTheme: (() => void) | null = null;
 
   constructor(callbacks: TerminalViewCallbacks = {}) {
     this.callbacks = callbacks;
@@ -90,6 +66,12 @@ export class TerminalView {
     });
     store.onSubTab(() => {
       this.scheduleSync();
+    });
+
+    this.unsubscribeTheme = onThemeChange((themeId) => {
+      if (this.term) {
+        this.term.options.theme = buildXtermTheme(themeId);
+      }
     });
   }
 
@@ -132,7 +114,7 @@ export class TerminalView {
         await api.killTerminal(pid);
         this.sessionRunning = false;
         this.syncActionButtons();
-        this.term?.writeln("\r\n\x1b[38;2;251;113;133m[已手动停止管理员终端会话，点击右上角「↻ 重启」可重新拉起]\x1b[0m");
+        this.term?.writeln("\r\n\x1b[31m[已手动停止管理员终端会话，点击右上角「↻ 重启」可重新拉起]\x1b[0m");
       } catch (err) {
         showToast({ kind: "error", title: "停止终端失败", message: String(err) });
       }
@@ -207,15 +189,15 @@ export class TerminalView {
     }
 
     const term = new Terminal({
-      fontFamily: '"Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace',
-      fontSize: 13,
-      lineHeight: 1.32,
+      fontFamily: '"Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, monospace',
+      fontSize: 12.5,
+      lineHeight: 1.45,
       letterSpacing: 0,
       cursorBlink: true,
       cursorStyle: "bar",
       scrollback: 5000,
       allowProposedApi: false,
-      theme: XTERM_THEME,
+      theme: buildXtermTheme(getCurrentThemeId()),
       linkHandler: {
         activate: (event, text) => {
           if (event.button !== 0 || !(event.ctrlKey || event.metaKey) || event.altKey) {
@@ -372,8 +354,6 @@ export class TerminalView {
     const project = store.getActiveProject();
     if (!project) return;
 
-    this.statusbarCmdEl.textContent =
-      "管理员交互终端 · Ctrl+左键打开链接 · Ctrl+C 复制选中/中断命令 · Ctrl+V 粘贴 · 右键快速复制粘贴";
     this.cwdEl.textContent = project.cwd;
     this.cwdEl.title = project.cwd;
     this.lastKnownBranchKey = "";
@@ -557,7 +537,7 @@ export class TerminalView {
         this.sessionRunning = payload.running;
         if (!payload.running && payload.exitCode !== null) {
           term.writeln(
-            `\r\n\x1b[38;2;251;191;36m[管理员终端已退出，退出码 ${payload.exitCode}，点击「↻ 重启」可重新启动]\x1b[0m`
+            `\r\n\x1b[33m[管理员终端已退出，退出码 ${payload.exitCode}，点击「↻ 重启」可重新启动]\x1b[0m`
           );
         }
         this.syncActionButtons();
@@ -571,7 +551,7 @@ export class TerminalView {
         this.sessionRunning = false;
         this.syncActionButtons();
         term.writeln(
-          `\r\n\x1b[38;2;251;191;36m[管理员终端进程已退出${
+          `\r\n\x1b[33m[管理员终端进程已退出${
             payload.exitCode !== null ? `（退出码 ${payload.exitCode}）` : ""
           }，点击右上角「↻ 重启」可重新启动]\x1b[0m`
         );
@@ -579,7 +559,7 @@ export class TerminalView {
       case "error":
         this.sessionRunning = false;
         this.syncActionButtons();
-        term.writeln(`\r\n\x1b[38;2;251;113;133m[终端错误] ${payload.message}\x1b[0m`);
+        term.writeln(`\r\n\x1b[31m[终端错误] ${payload.message}\x1b[0m`);
         break;
     }
   }
@@ -746,6 +726,8 @@ export class TerminalView {
   dispose(): void {
     this.cleanupModifierListeners?.();
     this.cleanupModifierListeners = null;
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.hoveredLink = null;
     this.resizeObserver?.disconnect();
     this.term?.dispose();

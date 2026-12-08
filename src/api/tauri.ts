@@ -3,12 +3,15 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import type { ThemeId } from "../utils/theme";
 
+export type { ThemeId };
 export type ProjectStatus = "stopped" | "starting" | "running" | "stopping" | "crashed";
 export type LogStream = "stdout" | "stderr" | "system";
 export type LogLevel = "info" | "warn" | "error";
 
 export interface AppSettings {
+  theme: ThemeId;
   defaultEditor: string;
   openEditorAsAdmin: boolean;
   minimizeToTray: boolean;
@@ -73,6 +76,7 @@ export interface UiState {
   gitViewMode: GitViewMode;
   gitAllBranches: boolean;
   terminalShell: string;
+  sidebarCollapsed: boolean;
 }
 
 export interface PortBinding {
@@ -189,23 +193,6 @@ export interface PortInfo {
   protectionReason: string | null;
   managedProjectId: string | null;
   managedProjectName: string | null;
-}
-
-export interface LanAdapterInfo {
-  name: string;
-  description: string;
-  ip: string;
-  kind: string;
-}
-
-export interface LanQrInfo {
-  projectId: string;
-  port: number | null;
-  scheme: string;
-  adapters: LanAdapterInfo[];
-  lanReachable: boolean;
-  ipv6OnlyUnreachable: boolean;
-  bindWarning: string | null;
 }
 
 export interface ToastNoticeEvent {
@@ -338,6 +325,9 @@ export const api = {
   saveWorkspaceConfig: (config: WorkspaceConfig) =>
     invoke<void>("save_workspace_config", { config }),
 
+  setWindowTheme: (theme: string) =>
+    invoke<void>("set_window_theme", { theme }),
+
   saveUiState: (uiState: UiState) =>
     invoke<void>("save_ui_state", { uiState }),
 
@@ -386,9 +376,6 @@ export const api = {
 
   killProcessSafe: (pid: number, createTime: number) =>
     invoke<void>("kill_process_safe", { pid, createTime }),
-
-  getLanQrInfo: (projectId: string) =>
-    invoke<LanQrInfo>("get_lan_qr_info", { projectId }),
 
   openInEditor: (projectId: string) =>
     invoke<void>("open_in_editor", { projectId }),

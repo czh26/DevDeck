@@ -16,9 +16,17 @@ import {
   parseArgsString,
   showToast,
 } from "../utils/dom";
+import {
+  applyThemeToDocument,
+  normalizeThemeId,
+  THEME_CATALOG,
+  type ThemeId,
+  type ThemeMeta,
+} from "../utils/theme";
 
 export class ModalManager {
   private dialog = byId<HTMLDialogElement>("modal-dialog");
+  private onDialogCloseCleanup: (() => void) | null = null;
 
   constructor() {
     this.dialog.addEventListener("click", (ev) => {
@@ -26,13 +34,26 @@ export class ModalManager {
         this.close();
       }
     });
+    this.dialog.addEventListener("close", () => {
+      const cleanup = this.onDialogCloseCleanup;
+      this.onDialogCloseCleanup = null;
+      cleanup?.();
+    });
   }
 
   close(): void {
     if (this.dialog.open) this.dialog.close();
   }
 
+  private resetCloseCleanup(next: (() => void) | null = null): void {
+    const prev = this.onDialogCloseCleanup;
+    this.onDialogCloseCleanup = null;
+    prev?.();
+    this.onDialogCloseCleanup = next;
+  }
+
   openProjectModal(existing?: ProjectConfig): void {
+    this.resetCloseCleanup();
     const isEdit = Boolean(existing);
     const initial: ProjectConfig = existing
       ? structuredCloneSafe(existing)
@@ -377,6 +398,7 @@ export class ModalManager {
   }
 
   openGroupModal(existing?: ProjectGroup): void {
+    this.resetCloseCleanup();
     const isEdit = Boolean(existing);
     const initial: ProjectGroup = existing
       ? structuredCloneSafe(existing)
@@ -561,6 +583,15 @@ export class ModalManager {
 
   openSettingsModal(): void {
     const s = structuredCloneSafe(store.config.settings);
+    const initialTheme: ThemeId = normalizeThemeId(s.theme);
+    let selectedTheme: ThemeId = initialTheme;
+    let committed = false;
+
+    this.resetCloseCleanup(() => {
+      if (!committed && selectedTheme !== initialTheme) {
+        applyThemeToDocument(initialTheme, { syncNativeWindow: true });
+      }
+    });
 
     const shell = createEl("form", { className: "modal-shell" });
     const header = createEl("div", { className: "modal-header" });
@@ -574,6 +605,139 @@ export class ModalManager {
     header.appendChild(closeBtn);
 
     const body = createEl("div", { className: "modal-body" });
+
+    // Visual Appearance Theme Selector (Spec 6.3 — Dark 3 + Light 4 Morandi Swatches)
+    const themeSection = createEl("section", {
+      className: "theme-picker-section",
+      attrs: { "aria-label": "外观主题选择" },
+    });
+    const themeHeader = createEl("div", { className: "theme-picker-header" });
+    themeHeader.appendChild(createEl("span", { className: "theme-picker-title", text: "外观主题" }));
+    const themePreviewHint = createEl("span", {
+      className: "theme-picker-hint",
+      text: "点击色卡实时预览整窗效果，保存后持久化",
+    });
+    themeHeader.appendChild(themePreviewHint);
+    themeSection.appendChild(themeHeader);
+
+    const themeCardEls = new Map<ThemeId, HTMLButtonElement>();
+
+    const syncThemeCardHighlight = () => {
+      for (const [id, btn] of themeCardEls) {
+        const isActive = id === selectedTheme;
+        btn.classList.toggle("is-active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+      }
+    };
+
+    const buildThemeGroup = (label: string, gridClass: string, items: ThemeMeta[]) => {
+      const groupEl = createEl("div", { className: "theme-group" });
+      groupEl.appendChild(createEl("div", { className: "theme-group-label", text: label }));
+      const grid = createEl("div", { className: `theme-grid ${gridClass}` });
+
+      for (const theme of items) {
+        const p = theme.preview;
+        const mirrorMeta = theme.mirrorId
+          ? THEME_CATALOG.find((t) => t.id === theme.mirrorId)
+          : null;
+        const tooltip = mirrorMeta
+          ? `${theme.code} ${theme.name} · ${theme.tagline}（昼夜镜像：${mirrorMeta.name}）`
+          : `${theme.code} ${theme.name} · ${theme.tagline}`;
+
+        const card = createEl("button", {
+          className: `theme-card${theme.id === selectedTheme ? " is-active" : ""}`,
+          attrs: {
+            type: "button",
+            title: tooltip,
+            "data-theme-option": theme.id,
+            "aria-pressed": String(theme.id === selectedTheme),
+          },
+        });
+
+        const thumb = createEl("div", { className: "theme-thumb" });
+        thumb.style.setProperty("--swatch-border", p.border);
+        thumb.style.setProperty("--swatch-bar", p.accentBar);
+
+        const miniSidebar = createEl("div", { className: "theme-thumb-sidebar" });
+        miniSidebar.style.backgroundColor = p.sidebarBg;
+        if (p.mistGlow) {
+          miniSidebar.style.backgroundImage = `radial-gradient(90% 45% at 20% 0%, ${p.mistGlow} 0%, transparent 100%)`;
+        }
+        const miniItem1 = createEl("div", { className: "theme-thumb-item" });
+        miniItem1.style.backgroundColor = p.textMuted;
+        const miniItemSel = createEl("div", { className: "theme-thumb-item is-sel" });
+        miniItemSel.style.backgroundColor = p.accentSoft;
+        const miniItem3 = createEl("div", { className: "theme-thumb-item" });
+        miniItem3.style.backgroundColor = p.textMuted;
+        miniSidebar.append(miniItem1, miniItemSel, miniItem3);
+
+        const miniMain = createEl("div", { className: "theme-thumb-main" });
+        const miniToolbar = createEl("div", { className: "theme-thumb-toolbar" });
+        miniToolbar.style.backgroundColor = p.toolbarBg;
+        const miniCta = createEl("div", { className: "theme-thumb-cta" });
+        miniCta.style.backgroundColor = p.accent;
+        miniToolbar.appendChild(miniCta);
+
+        const miniCanvas = createEl("div", { className: "theme-thumb-canvas" });
+        miniCanvas.style.backgroundColor = p.canvasBg;
+        const line1 = createEl("div", { className: "theme-thumb-line" });
+        line1.style.width = "76%";
+        line1.style.backgroundColor = p.textPrimary;
+        const line2 = createEl("div", { className: "theme-thumb-line" });
+        line2.style.width = "54%";
+        line2.style.backgroundColor = p.textMuted;
+        miniCanvas.append(line1, line2);
+
+        miniMain.append(miniToolbar, miniCanvas);
+        thumb.append(miniSidebar, miniMain);
+
+        const checkBadge = createEl("span", {
+          className: "theme-card-check",
+          text: "✓",
+          attrs: { "aria-hidden": "true" },
+        });
+
+        const metaRow = createEl("div", { className: "theme-card-meta" });
+        const nameWrap = createEl("div", { className: "theme-card-name-wrap" });
+        nameWrap.append(
+          createEl("span", { className: "theme-card-name", text: theme.name }),
+          createEl("span", {
+            className: "theme-card-sub",
+            text: theme.isDefault ? `${theme.code} · 默认` : theme.code,
+          })
+        );
+        const dot = createEl("span", {
+          className: "theme-card-dot",
+          attrs: { "aria-hidden": "true" },
+        });
+        dot.style.backgroundColor = p.accent;
+        metaRow.append(nameWrap, dot);
+
+        card.append(thumb, checkBadge, metaRow);
+        card.addEventListener("click", () => {
+          selectedTheme = theme.id;
+          syncThemeCardHighlight();
+          applyThemeToDocument(theme.id, { syncNativeWindow: true });
+          themePreviewHint.textContent =
+            theme.id === initialTheme
+              ? `当前已保存：${theme.code} ${theme.name}`
+              : `实时预览：${theme.code} ${theme.name}（点击保存后生效）`;
+        });
+
+        themeCardEls.set(theme.id, card);
+        grid.appendChild(card);
+      }
+
+      groupEl.appendChild(grid);
+      return groupEl;
+    };
+
+    const darkThemes = THEME_CATALOG.filter((t) => t.appearance === "dark");
+    const lightThemes = THEME_CATALOG.filter((t) => t.appearance === "light");
+    themeSection.append(
+      buildThemeGroup("深色莫兰迪（3 套）", "theme-grid-dark", darkThemes),
+      buildThemeGroup("浅色莫兰迪（4 套）", "theme-grid-light", lightThemes)
+    );
 
     const editorInput = createEl("input", {
       className: "input input-mono",
@@ -713,28 +877,23 @@ export class ModalManager {
 
     const openEditorAsAdmin = makeSettingsToggle(
       "以系统管理员权限打开 IDE（UAC 提权）",
-      "通过 Windows 标准 runas 提权启动 IDE；若当前已有普通权限 IDE 窗口在运行，关闭后重新打开即可生效",
       s.openEditorAsAdmin ?? true
     );
 
     const minimizeTray = makeSettingsToggle(
       "关闭窗口时最小化到系统托盘",
-      "保持所有受管前后端服务在后台继续运转，左键单击托盘秒级唤醒",
       s.minimizeToTray
     );
     const releaseWebview = makeSettingsToggle(
       "托盘驻留时销毁释放 WebView2（< 10MB 极致内存）",
-      "关闭窗口直接卸载 msedgewebview2.exe，唤醒时 < 80ms 无损恢复状态与日志",
       s.releaseWebviewOnTray
     );
     const injectEnv = makeSettingsToggle(
       "自动注入全栈彩色与 UTF-8 环境变量",
-      "自动注入 FORCE_COLOR / CLICOLOR_FORCE / SPRING_OUTPUT_ANSI_ENABLED / PYTHONUTF8 / PYTHONUNBUFFERED",
       s.injectFullstackEnv
     );
     const autoStart = makeSettingsToggle(
       "Windows 开机自启（静默直入托盘模式）",
-      "启动时附带 --minimized 跳过初始化 WebView2，直接以 < 10MB 常驻托盘",
       s.autoStartOnBoot
     );
 
@@ -759,6 +918,7 @@ export class ModalManager {
     );
 
     body.append(
+      themeSection,
       editorField,
       openEditorAsAdmin.row,
       minimizeTray.row,
@@ -788,6 +948,7 @@ export class ModalManager {
     shell.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const nextSettings: AppSettings = {
+        theme: selectedTheme,
         defaultEditor: normalizeEditorAddress(editorInput.value) || "code",
         openEditorAsAdmin: openEditorAsAdmin.input.checked,
         minimizeToTray: minimizeTray.input.checked,
@@ -805,6 +966,7 @@ export class ModalManager {
       nextCfg.settings = nextSettings;
       try {
         await store.saveConfig(nextCfg);
+        committed = true;
         this.close();
         showToast({ kind: "success", title: "设置已生效", message: "" }, 2200);
       } catch (err) {
@@ -818,6 +980,7 @@ export class ModalManager {
   }
 
   openDeleteProjectConfirm(project: ProjectConfig): void {
+    this.resetCloseCleanup();
     const state = store.getState(project.id);
     const isRunning = state.status === "running" || state.status === "starting";
 
@@ -932,18 +1095,13 @@ function wrapField(label: string, control: HTMLElement): HTMLElement {
 
 function makeSettingsToggle(
   title: string,
-  desc: string,
   checked: boolean
 ): { row: HTMLElement; input: HTMLInputElement } {
   const row = createEl("label", { className: "settings-toggle" });
-  const textWrap = createEl("div");
-  textWrap.append(
-    createEl("div", { className: "settings-toggle-title", text: title }),
-    createEl("div", { className: "settings-toggle-desc", text: desc })
-  );
+  const titleEl = createEl("span", { className: "settings-toggle-title", text: title });
   const input = createEl("input", { attrs: { type: "checkbox" } });
   input.checked = checked;
-  row.append(textWrap, input);
+  row.append(titleEl, input);
   return { row, input };
 }
 

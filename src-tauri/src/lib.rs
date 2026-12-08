@@ -10,7 +10,7 @@ pub mod tray;
 use crate::config::{ConfigStore, UiState, WindowGeometry, WorkspaceConfig};
 use crate::env_win::DetectedIde;
 use crate::git::{GitCommitFilesResult, GitSnapshot, GitSummary};
-use crate::ports::{LanQrInfo, PortInfo};
+use crate::ports::PortInfo;
 use crate::process::log_buffer::LogStreamPayload;
 use crate::process::{ProcessManager, StartResult, StopGroupResult, WorkspaceSnapshot};
 use crate::scanner::ScannedProject;
@@ -62,16 +62,24 @@ async fn get_workspace_snapshot(state: State<'_, AppState>) -> Result<WorkspaceS
 async fn save_workspace_config(
     app: AppHandle,
     state: State<'_, AppState>,
-    config: WorkspaceConfig,
+    mut config: WorkspaceConfig,
 ) -> Result<(), String> {
+    config.settings.theme = crate::config::normalize_theme(&config.settings.theme);
     let groups_changed = state.pm.get_config().await.groups != config.groups;
     state.sync_tray_flags(&config);
     state.pm.save_workspace_config(config.clone()).await?;
+    apply_window_theme_now(&app, &config.settings.theme);
     if groups_changed {
         tray::refresh_tray_menu(&app, &config);
     } else {
         state.pm.sync_tray_tooltip(&app);
     }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_window_theme(app: AppHandle, theme: String) -> Result<(), String> {
+    apply_window_theme_now(&app, &theme);
     Ok(())
 }
 
@@ -178,14 +186,6 @@ async fn kill_process_safe(
     create_time: u64,
 ) -> Result<(), String> {
     state.pm.kill_process_safe(pid, create_time).await
-}
-
-#[tauri::command]
-async fn get_lan_qr_info(
-    state: State<'_, AppState>,
-    project_id: String,
-) -> Result<LanQrInfo, String> {
-    state.pm.get_lan_qr_info(&project_id).await
 }
 
 #[tauri::command]
@@ -424,6 +424,25 @@ pub fn reveal_main_window_now(app: &AppHandle) {
     }
 }
 
+/// Map persisted theme ID to native Win32/WebView2 theme and first-frame background color
+/// to eliminate dark/light flashes during initial boot and tray-wake window reconstruction.
+pub fn window_appearance_for_theme(theme: &str) -> (Theme, Color) {
+    let normalized = crate::config::normalize_theme(theme);
+    match normalized.as_str() {
+        "warm-oat" => (Theme::Light, Color(252, 251, 249, 255)),
+        "cloud-blue" | "dusty-rose" | "pale-sage" => (Theme::Light, Color(255, 255, 255, 255)),
+        _ => (Theme::Dark, Color(15, 15, 18, 255)),
+    }
+}
+
+fn apply_window_theme_now(app: &AppHandle, theme: &str) {
+    if let Some(win) = app.get_webview_window("main") {
+        let (native_theme, bg_color) = window_appearance_for_theme(theme);
+        let _ = win.set_theme(Some(native_theme));
+        let _ = win.set_background_color(Some(bg_color));
+    }
+}
+
 /// Iron Law #1 & #5: Asynchronously show existing main window or rebuild a fresh WebView2 window
 /// guarded by `AtomicBool` against re-entrant clicks.
 pub async fn show_or_rebuild_main_window(app: &AppHandle) {
@@ -465,14 +484,22 @@ pub async fn show_or_rebuild_main_window(app: &AppHandle) {
         None => (1240.0, 800.0, None, false),
     };
 
+    let theme_id = crate::config::normalize_theme(&state.pm.get_config().await.settings.theme);
+    let (native_theme, bg_color) = window_appearance_for_theme(&theme_id);
+    let init_theme_script = format!(
+        "document.documentElement.dataset.theme = {:?};",
+        theme_id
+    );
+
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("DevDeck")
         .inner_size(w, h)
         .min_inner_size(920.0, 600.0)
         .decorations(false)
         .shadow(true)
-        .theme(Some(Theme::Dark))
-        .background_color(Color(10, 12, 17, 255))
+        .theme(Some(native_theme))
+        .background_color(bg_color)
+        .initialization_script(&init_theme_script)
         .visible(false);
 
     if let Some((x, y)) = pos {
@@ -592,6 +619,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_workspace_snapshot,
             save_workspace_config,
+            set_window_theme,
             save_ui_state,
             scan_project_dir,
             start_project,
@@ -605,7 +633,6 @@ pub fn run() {
             reveal_main_window,
             list_listening_ports,
             kill_process_safe,
-            get_lan_qr_info,
             open_in_editor,
             detect_installed_ides,
             open_in_explorer,

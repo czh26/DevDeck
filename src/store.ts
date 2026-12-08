@@ -9,6 +9,11 @@ import {
   type WorkspaceConfig,
   type WorkspaceSnapshot,
 } from "./api/tauri";
+import {
+  applyThemeToDocument,
+  DEFAULT_THEME_ID,
+  normalizeThemeId,
+} from "./utils/theme";
 
 type Listener = () => void;
 type StateChangeListener = (state: ProjectRuntimeState) => void;
@@ -17,6 +22,7 @@ class AppStore {
   config: WorkspaceConfig = {
     version: 1,
     settings: {
+      theme: DEFAULT_THEME_ID,
       defaultEditor: "code",
       openEditorAsAdmin: true,
       minimizeToTray: true,
@@ -40,6 +46,7 @@ class AppStore {
     gitViewMode: "tree",
     gitAllBranches: true,
     terminalShell: "powershell",
+    sidebarCollapsed: false,
   };
 
   states = new Map<string, ProjectRuntimeState>();
@@ -49,11 +56,22 @@ class AppStore {
   private selectionListeners = new Set<Listener>();
   private tabListeners = new Set<Listener>();
   private subTabListeners = new Set<Listener>();
+  private sidebarCollapsedListeners = new Set<Listener>();
   private stateListeners = new Set<StateChangeListener>();
   private uiSaveTimer: number | null = null;
 
   hydrate(snapshot: WorkspaceSnapshot): void {
-    this.config = snapshot.config;
+    const normalizedTheme = normalizeThemeId(snapshot.config.settings?.theme);
+    this.config = {
+      ...snapshot.config,
+      settings: {
+        ...this.config.settings,
+        ...snapshot.config.settings,
+        theme: normalizedTheme,
+      },
+    };
+    applyThemeToDocument(normalizedTheme);
+
     this.uiState = {
       ...this.uiState,
       ...snapshot.uiState,
@@ -67,6 +85,7 @@ class AppStore {
       gitViewMode: snapshot.uiState.gitViewMode === "flat" ? "flat" : "tree",
       gitAllBranches: snapshot.uiState.gitAllBranches !== false,
       terminalShell: snapshot.uiState.terminalShell || "powershell",
+      sidebarCollapsed: Boolean(snapshot.uiState.sidebarCollapsed),
     };
 
     this.states.clear();
@@ -92,6 +111,7 @@ class AppStore {
     }
 
     this.notifyConfig();
+    this.notifySidebarCollapsed();
     this.notifyTab();
     this.notifySubTab();
     this.notifySelection();
@@ -165,6 +185,19 @@ class AppStore {
     this.scheduleUiStateSave();
   }
 
+  setSidebarCollapsed(collapsed: boolean): void {
+    if (this.uiState.sidebarCollapsed === collapsed) return;
+    this.uiState.sidebarCollapsed = collapsed;
+    this.scheduleUiStateSave();
+    this.notifySidebarCollapsed();
+  }
+
+  toggleSidebarCollapsed(): boolean {
+    const next = !this.uiState.sidebarCollapsed;
+    this.setSidebarCollapsed(next);
+    return next;
+  }
+
   toggleGroupCollapsed(groupId: string): boolean {
     const idx = this.uiState.collapsedGroupIds.indexOf(groupId);
     let collapsed: boolean;
@@ -200,22 +233,31 @@ class AppStore {
   }
 
   async saveConfig(nextConfig: WorkspaceConfig): Promise<void> {
-    await api.saveWorkspaceConfig(nextConfig);
-    this.config = nextConfig;
-    for (const p of nextConfig.projects) {
+    const normalizedTheme = normalizeThemeId(nextConfig.settings?.theme);
+    const sanitizedConfig: WorkspaceConfig = {
+      ...nextConfig,
+      settings: {
+        ...nextConfig.settings,
+        theme: normalizedTheme,
+      },
+    };
+    await api.saveWorkspaceConfig(sanitizedConfig);
+    this.config = sanitizedConfig;
+    applyThemeToDocument(normalizedTheme);
+    for (const p of sanitizedConfig.projects) {
       if (!this.states.has(p.id)) {
         this.states.set(p.id, defaultStoppedState(p.id));
       }
     }
     if (
       this.uiState.activeProjectId &&
-      !nextConfig.projects.some((p) => p.id === this.uiState.activeProjectId)
+      !sanitizedConfig.projects.some((p) => p.id === this.uiState.activeProjectId)
     ) {
-      this.uiState.activeProjectId = nextConfig.projects[0]?.id ?? null;
+      this.uiState.activeProjectId = sanitizedConfig.projects[0]?.id ?? null;
       this.scheduleUiStateSave();
       this.notifySelection();
-    } else if (!this.uiState.activeProjectId && nextConfig.projects.length > 0) {
-      this.uiState.activeProjectId = nextConfig.projects[0].id;
+    } else if (!this.uiState.activeProjectId && sanitizedConfig.projects.length > 0) {
+      this.uiState.activeProjectId = sanitizedConfig.projects[0].id;
       this.scheduleUiStateSave();
       this.notifySelection();
     }
@@ -252,6 +294,11 @@ class AppStore {
     return () => this.subTabListeners.delete(fn);
   }
 
+  onSidebarCollapsed(fn: Listener): () => void {
+    this.sidebarCollapsedListeners.add(fn);
+    return () => this.sidebarCollapsedListeners.delete(fn);
+  }
+
   onStateChange(fn: StateChangeListener): () => void {
     this.stateListeners.add(fn);
     return () => this.stateListeners.delete(fn);
@@ -271,6 +318,10 @@ class AppStore {
 
   private notifySubTab(): void {
     for (const fn of this.subTabListeners) fn();
+  }
+
+  private notifySidebarCollapsed(): void {
+    for (const fn of this.sidebarCollapsedListeners) fn();
   }
 }
 

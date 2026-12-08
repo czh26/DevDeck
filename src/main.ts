@@ -1,4 +1,9 @@
-import { api, type ProjectConfig, type ProjectRuntimeState } from "./api/tauri";
+import {
+  api,
+  type ProjectConfig,
+  type ProjectGroup,
+  type ProjectRuntimeState,
+} from "./api/tauri";
 import { store } from "./store";
 import { byId, createEl, showToast } from "./utils/dom";
 import { GitView } from "./views/gitView";
@@ -15,15 +20,19 @@ function nextAnimationFrame(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  const appRoot = byId("app");
   const navTabs = byId("nav-tabs");
+  const navWorkspaceTab = byId<HTMLButtonElement>("nav-tab-workspace");
   const panelWorkspace = byId("panel-workspace");
   const panelPorts = byId("panel-ports");
-  const summaryTextEl = byId("running-summary-text");
-  const trayInfoEl = byId("statusbar-tray-info");
+  const btnToggleSidebar = byId<HTMLButtonElement>("btn-toggle-sidebar");
+  const btnSidebarAdd = byId<HTMLButtonElement>("btn-sidebar-add");
+  const sidebarAddMenu = byId("sidebar-add-menu");
   const btnWinMinimize = byId<HTMLButtonElement>("btn-win-minimize");
   const btnWinMaximize = byId<HTMLButtonElement>("btn-win-maximize");
   const btnWinClose = byId<HTMLButtonElement>("btn-win-close");
   const contextMenuEl = byId("app-context-menu");
+  const modalDialogEl = byId<HTMLDialogElement>("modal-dialog");
 
   let maximizeSyncQueued = false;
   const syncMaximizeState = async (): Promise<void> => {
@@ -61,13 +70,63 @@ async function bootstrap(): Promise<void> {
   });
   const portTable = new PortTableView();
 
-  // Top bar buttons
-  byId("btn-add-project").addEventListener("click", () => modals.openProjectModal());
+  // Sidebar collapse sync
+  const renderSidebarCollapsed = () => {
+    const collapsed = store.uiState.sidebarCollapsed;
+    document.documentElement.classList.toggle("is-sidebar-collapsed", collapsed);
+    btnToggleSidebar.setAttribute("aria-expanded", String(!collapsed));
+    btnToggleSidebar.title = collapsed ? "展开侧边栏 (Ctrl+B)" : "折叠侧边栏 (Ctrl+B)";
+  };
+
+  btnToggleSidebar.addEventListener("click", () => {
+    store.toggleSidebarCollapsed();
+  });
+
+  // Collapsed-state chrome buttons across workspace/empty/ports headers
+  appRoot.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-chrome-action]");
+    if (!btn) return;
+    const action = btn.dataset.chromeAction;
+    if (action === "expand-sidebar") {
+      store.setSidebarCollapsed(false);
+    } else if (action === "open-settings") {
+      modals.openSettingsModal();
+    }
+  });
+
+  // Sidebar [+] add menu popover (添加本地项目 / 新建工作分组)
+  let addMenuOpen = false;
+  const closeAddMenu = () => {
+    if (!addMenuOpen) return;
+    addMenuOpen = false;
+    sidebarAddMenu.classList.add("is-hidden");
+    btnSidebarAdd.setAttribute("aria-expanded", "false");
+  };
+
+  btnSidebarAdd.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    addMenuOpen = !addMenuOpen;
+    sidebarAddMenu.classList.toggle("is-hidden", !addMenuOpen);
+    btnSidebarAdd.setAttribute("aria-expanded", String(addMenuOpen));
+  });
+
+  sidebarAddMenu.addEventListener("click", (ev) => {
+    const item = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-add-action]");
+    if (!item) return;
+    const action = item.dataset.addAction;
+    closeAddMenu();
+    if (action === "project") {
+      modals.openProjectModal();
+    } else if (action === "group") {
+      modals.openGroupModal();
+    }
+  });
+
+  // Header & Empty-State buttons
   byId("btn-empty-add-project").addEventListener("click", () => modals.openProjectModal());
-  byId("btn-add-group").addEventListener("click", () => modals.openGroupModal());
   byId("btn-open-settings").addEventListener("click", () => modals.openSettingsModal());
 
-  // Integrated custom window controls
+  // Integrated custom frameless window controls
   btnWinMinimize.addEventListener("click", () => {
     void api.minimizeWindow().catch((err) => {
       console.error("[DevDeck] minimizeWindow failed:", err);
@@ -87,7 +146,7 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  // Tab navigation via event delegation
+  // Primary view segmented control (工作台 | 端口 N)
   navTabs.addEventListener("click", (ev) => {
     const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-tab]");
     if (!btn) return;
@@ -106,35 +165,35 @@ async function bootstrap(): Promise<void> {
     });
   };
 
-  const renderTopSummary = () => {
+  const renderSummaryTooltips = () => {
     const { running, total } = store.countActive();
-    summaryTextEl.textContent = `运行中 ${running} / ${total}`;
+    navWorkspaceTab.title = `工作台 · 运行中 ${running} / ${total} 个服务`;
 
     const s = store.config.settings;
     if (s.minimizeToTray && s.releaseWebviewOnTray) {
-      trayInfoEl.textContent = "托盘极轻驻留：关闭窗口释放 WebView2 (<10MB) · 左键单击托盘秒级唤醒";
-      btnWinClose.title = "关闭到托盘（释放 WebView2）";
+      btnWinClose.title = "关闭到托盘（释放 WebView2，<10MB 驻留）";
     } else if (s.minimizeToTray) {
-      trayInfoEl.textContent = "托盘驻留：关闭窗口隐藏至托盘（WebView2 保持热驻留）";
       btnWinClose.title = "隐藏到托盘";
     } else {
-      trayInfoEl.textContent = "直接退出模式：关闭窗口时将优雅关停全部受管服务";
       btnWinClose.title = "关闭并退出 DevDeck";
     }
   };
 
   store.onTab(renderTab);
-  store.onConfig(renderTopSummary);
-  store.onStateChange(renderTopSummary);
+  store.onSidebarCollapsed(renderSidebarCollapsed);
+  store.onConfig(renderSummaryTooltips);
+  store.onStateChange(renderSummaryTooltips);
 
-  // Custom right-click context menu: keep ONLY "刷新" and "删除" (replaces default browser menu)
+  // Custom right-click context menu (supports project rows, group headers, and general refresh)
   let contextTargetProject: ProjectConfig | null = null;
+  let contextTargetGroup: ProjectGroup | null = null;
   let contextMenuOpen = false;
 
   const closeContextMenu = () => {
     if (!contextMenuOpen) return;
     contextMenuOpen = false;
     contextTargetProject = null;
+    contextTargetGroup = null;
     contextMenuEl.classList.add("is-hidden");
     contextMenuEl.replaceChildren();
   };
@@ -155,32 +214,49 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  const openContextMenu = (x: number, y: number, project: ProjectConfig | null) => {
+  const appendCtxItem = (
+    frag: DocumentFragment,
+    action: string,
+    icon: string,
+    label: string,
+    danger = false
+  ) => {
+    const btn = createEl("button", {
+      className: `context-menu-item${danger ? " is-danger" : ""}`,
+      attrs: { type: "button", role: "menuitem", "data-ctx-action": action },
+    });
+    btn.append(
+      createEl("span", { className: "context-menu-icon", text: icon }),
+      createEl("span", { className: "context-menu-label", text: label })
+    );
+    frag.appendChild(btn);
+  };
+
+  const openContextMenu = (
+    x: number,
+    y: number,
+    project: ProjectConfig | null,
+    group: ProjectGroup | null
+  ) => {
     contextTargetProject = project;
+    contextTargetGroup = group;
     contextMenuOpen = true;
 
     const frag = document.createDocumentFragment();
-    const refreshBtn = createEl("button", {
-      className: "context-menu-item",
-      attrs: { type: "button", role: "menuitem", "data-ctx-action": "refresh" },
-    });
-    refreshBtn.append(
-      createEl("span", { className: "context-menu-icon", text: "↻" }),
-      createEl("span", { className: "context-menu-label", text: "刷新" })
-    );
-    frag.appendChild(refreshBtn);
 
-    if (project) {
+    if (group) {
+      appendCtxItem(frag, "start-group", "▶", `一键全启「${group.name}」`);
+      appendCtxItem(frag, "stop-group", "■", `一键全停「${group.name}」`);
+      appendCtxItem(frag, "edit-group", "✎", "编辑分组");
       frag.appendChild(createEl("div", { className: "context-menu-sep" }));
-      const deleteBtn = createEl("button", {
-        className: "context-menu-item is-danger",
-        attrs: { type: "button", role: "menuitem", "data-ctx-action": "delete-project" },
-      });
-      deleteBtn.append(
-        createEl("span", { className: "context-menu-icon", text: "✕" }),
-        createEl("span", { className: "context-menu-label", text: "删除" })
-      );
-      frag.appendChild(deleteBtn);
+      appendCtxItem(frag, "refresh", "↻", "刷新");
+    } else if (project) {
+      appendCtxItem(frag, "edit-project", "⚙", "编辑项目配置");
+      appendCtxItem(frag, "refresh", "↻", "刷新");
+      frag.appendChild(createEl("div", { className: "context-menu-sep" }));
+      appendCtxItem(frag, "delete-project", "✕", "从列表删除", true);
+    } else {
+      appendCtxItem(frag, "refresh", "↻", "刷新");
     }
 
     contextMenuEl.replaceChildren(frag);
@@ -200,12 +276,25 @@ async function bootstrap(): Promise<void> {
     if (!btn) return;
     const action = btn.dataset.ctxAction;
     const targetProject = contextTargetProject;
+    const targetGroup = contextTargetGroup;
     closeContextMenu();
 
     if (action === "refresh") {
       void refreshWorkbench();
+    } else if (action === "edit-project" && targetProject) {
+      modals.openProjectModal(targetProject);
     } else if (action === "delete-project" && targetProject) {
       modals.openDeleteProjectConfirm(targetProject);
+    } else if (action === "edit-group" && targetGroup) {
+      modals.openGroupModal(targetGroup);
+    } else if (action === "start-group" && targetGroup) {
+      void api.startGroup(targetGroup.id).catch((err) => {
+        showToast({ kind: "error", title: "启动分组失败", message: String(err) });
+      });
+    } else if (action === "stop-group" && targetGroup) {
+      void api.stopGroup(targetGroup.id).catch((err) => {
+        showToast({ kind: "error", title: "停止分组失败", message: String(err) });
+      });
     }
   });
 
@@ -223,24 +312,53 @@ async function bootstrap(): Promise<void> {
     }
 
     ev.preventDefault();
-    const card = target.closest<HTMLElement>(".project-card[data-project-id]");
+    closeAddMenu();
+    const groupHeader = target.closest<HTMLElement>(".group-header[data-group-id]");
+    const group = groupHeader?.dataset.groupId
+      ? store.getGroup(groupHeader.dataset.groupId) ?? null
+      : null;
+    const card = group ? null : target.closest<HTMLElement>(".project-card[data-project-id]");
     const project = card?.dataset.projectId ? store.getProject(card.dataset.projectId) ?? null : null;
-    openContextMenu(ev.clientX, ev.clientY, project);
+    openContextMenu(ev.clientX, ev.clientY, project, group);
   });
 
   document.addEventListener("mousedown", (ev) => {
-    if (contextMenuOpen && !contextMenuEl.contains(ev.target as Node)) {
+    const targetNode = ev.target as Node;
+    if (contextMenuOpen && !contextMenuEl.contains(targetNode)) {
       closeContextMenu();
     }
+    if (
+      addMenuOpen &&
+      !sidebarAddMenu.contains(targetNode) &&
+      !btnSidebarAdd.contains(targetNode)
+    ) {
+      closeAddMenu();
+    }
   });
-  window.addEventListener("blur", closeContextMenu);
-  window.addEventListener("resize", closeContextMenu);
+  window.addEventListener("blur", () => {
+    closeContextMenu();
+    closeAddMenu();
+  });
+  window.addEventListener("resize", () => {
+    closeContextMenu();
+    closeAddMenu();
+  });
   byId("sidebar-list").addEventListener("scroll", closeContextMenu, { passive: true });
 
-  // Global keyboard shortcuts
+  // Unified Desktop Keyboard Shortcuts (Spec 6.1)
   window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
-      if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab !== "terminal") {
+    const target = ev.target as HTMLElement | null;
+    const inTerminal = Boolean(target?.closest("#term-xterm-host"));
+    const modalOpen = modalDialogEl.open;
+    const key = ev.key.toLowerCase();
+    const mod = ev.ctrlKey || ev.metaKey;
+
+    if (mod && !ev.altKey && key === "f") {
+      if (modalOpen) return;
+      if (store.uiState.activeTab === "ports") {
+        ev.preventDefault();
+        portTable.focusSearch();
+      } else if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab !== "terminal") {
         ev.preventDefault();
         if (store.uiState.consoleSubTab === "git") {
           gitView.focusSearch();
@@ -248,14 +366,27 @@ async function bootstrap(): Promise<void> {
           logView.focusSearch();
         }
       }
-    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") {
+    } else if (mod && !ev.altKey && key === "b") {
+      if (modalOpen || inTerminal) return;
+      ev.preventDefault();
+      store.toggleSidebarCollapsed();
+    } else if (mod && !ev.altKey && key === "l") {
+      if (modalOpen || inTerminal) return;
       if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab === "logs") {
         ev.preventDefault();
         void logView.clearActiveLogs();
       }
+    } else if (mod && !ev.altKey && key === "r") {
+      if (modalOpen || inTerminal) return;
+      ev.preventDefault();
+      if (store.uiState.activeTab === "workspace") {
+        void logView.triggerStartOrRestartActive();
+      } else if (store.uiState.activeTab === "ports") {
+        void portTable.refresh();
+      }
     } else if (ev.key === "Escape") {
       closeContextMenu();
-      logView.closeQrPopover();
+      closeAddMenu();
       gitView.closeCommitDrawer();
     }
   });
@@ -309,7 +440,7 @@ async function bootstrap(): Promise<void> {
     api.getWorkspaceSnapshot(),
   ]);
 
-  // Hydrate initial workspace snapshot (triggers sidebar, header, tab, and top summary once)
+  // Hydrate initial workspace snapshot (applies saved theme + layout before reveal)
   store.hydrate(snapshot);
   hydrated = true;
   for (const st of bufferedStates) {

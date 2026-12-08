@@ -176,15 +176,15 @@ export const GIT_GRAPH_LANE_WIDTH = 14;
 export const GIT_GRAPH_PAD_X = 11;
 
 export const GIT_LANE_PALETTE = [
-  "#7ca4ff", // Iris
-  "#34e6a8", // Signal Emerald
-  "#67d8ff", // Cyan
-  "#fbbf24", // Amber
-  "#c49bff", // Violet
-  "#fb7185", // Crimson
+  "var(--git-lane-0)",
+  "var(--git-lane-1)",
+  "var(--git-lane-2)",
+  "var(--git-lane-3)",
+  "var(--git-lane-4)",
+  "var(--git-lane-5)",
 ] as const;
 
-export const GIT_WORKTREE_COLOR = "#fbbf24";
+export const GIT_WORKTREE_COLOR = "var(--signal-warn)";
 
 export interface GitGraphEdge {
   d: string;

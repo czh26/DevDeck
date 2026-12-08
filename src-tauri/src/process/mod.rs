@@ -11,9 +11,9 @@ use crate::git::{
     reveal_file_in_explorer, GitCommitFilesResult, GitSnapshot, GitSummary,
 };
 use crate::ports::{
-    build_lan_qr_info, elect_primary_port, kill_process_safe, list_listening_ports,
-    precheck_port_conflict, rewrite_local_access_url, scan_raw_tcp_listeners, LanQrInfo,
-    ManagedProjectOwnership, PortBinding, PortConflict, PortInfo,
+    elect_primary_port, kill_process_safe, list_listening_ports, precheck_port_conflict,
+    rewrite_local_access_url, scan_raw_tcp_listeners, ManagedProjectOwnership, PortBinding,
+    PortConflict, PortInfo,
 };
 use crate::process::job_win::{
     spawn_detached_no_window, spawn_elevated_detached, spawn_in_job, ManagedJob,
@@ -387,8 +387,9 @@ impl ProcessManager {
     /// and gracefully stop + clean up any deleted running projects.
     pub async fn save_workspace_config(
         self: &Arc<Self>,
-        new_config: WorkspaceConfig,
+        mut new_config: WorkspaceConfig,
     ) -> Result<(), String> {
+        new_config.settings.theme = crate::config::normalize_theme(&new_config.settings.theme);
         let old_config = self.config.read().await.clone();
         let old_ids: HashSet<String> = old_config.projects.iter().map(|p| p.id.clone()).collect();
         let new_ids: HashSet<String> = new_config.projects.iter().map(|p| p.id.clone()).collect();
@@ -561,25 +562,6 @@ impl ProcessManager {
         })
         .await
         .map_err(|e| format!("安全终止进程任务异常: {}", e))?
-    }
-
-    pub async fn get_lan_qr_info(self: &Arc<Self>, project_id: &str) -> Result<LanQrInfo, String> {
-        self.refresh_managed_project_ports().await;
-        let (port, scheme, bindings) = {
-            let guard = self.entries.lock().unwrap();
-            let entry = guard
-                .get(project_id)
-                .ok_or_else(|| format!("未找到项目 {}", project_id))?;
-            (
-                entry.state.primary_port,
-                entry
-                    .log_detected_scheme
-                    .clone()
-                    .unwrap_or_else(|| "http".into()),
-                entry.state.actual_ports.clone(),
-            )
-        };
-        Ok(build_lan_qr_info(project_id.to_string(), port, scheme, &bindings).await)
     }
 
     pub async fn start_project(
@@ -2384,7 +2366,7 @@ impl ProcessManager {
         }
         if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
             let _ = tray.set_tooltip(Some(&format!(
-                "DevDeck · 运行中 {} / {}",
+                "DevDeck · 运行中 {} / {} · 单击托盘秒级唤醒",
                 counts.0, counts.1
             )));
         }

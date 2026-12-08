@@ -41,14 +41,42 @@ export function statusLabel(status: ProjectStatus): string {
     case "running":
       return "运行中";
     case "starting":
-      return "启动中";
+      return "启动中…";
     case "stopping":
-      return "停止中";
+      return "停止中…";
     case "crashed":
-      return "已崩溃";
+      return "异常退出";
     case "stopped":
     default:
       return "已停止";
+  }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export function syncStatusGlyph(el: HTMLElement, status: ProjectStatus): void {
+  el.classList.add("status-glyph");
+  el.dataset.status = status;
+  el.setAttribute("aria-label", statusLabel(status));
+
+  if (status === "crashed") {
+    if (!el.firstElementChild) {
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("viewBox", "0 0 10 10");
+      svg.setAttribute("width", "10");
+      svg.setAttribute("height", "10");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("aria-hidden", "true");
+
+      const path = document.createElementNS(SVG_NS, "path");
+      path.setAttribute("d", "M5 1.1L9.3 8.7H0.7L5 1.1Z");
+      path.setAttribute("fill", "currentColor");
+      svg.appendChild(path);
+
+      el.replaceChildren(svg);
+    }
+  } else if (el.firstChild) {
+    el.replaceChildren();
   }
 }
 
