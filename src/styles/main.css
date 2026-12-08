@@ -501,10 +501,10 @@ html.is-sidebar-collapsed .sidebar {
 }
 
 .project-card.is-selected .project-card-sub {
-  color: var(--text-secondary);
+  color: var(--accent-soft-subtext);
 }
 
-.project-card.is-selected .card-port {
+.project-card.is-selected .card-port:not(.is-shifted):not(.is-expected):not(.is-building) {
   color: var(--accent-soft-text);
 }
 
@@ -577,8 +577,9 @@ html.is-sidebar-collapsed .sidebar {
 }
 
 .card-port.is-building {
-  color: var(--accent-bar);
+  color: var(--accent-soft-text);
   background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-border);
 }
 
 .card-conflict-dot {
@@ -885,7 +886,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 100px;
+  padding-right: 8px;
 }
 
 .console-badges {
@@ -962,6 +963,8 @@ html.is-sidebar-collapsed .collapsed-chrome {
 }
 
 .cwd-text {
+  width: fit-content;
+  max-width: 100%;
   font-family: var(--font-sans);
   font-size: 12.5px;
   line-height: 17px;
@@ -970,6 +973,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
   text-overflow: ellipsis;
   white-space: nowrap;
   user-select: text;
+  cursor: text;
 }
 
 /* Header Right Action Cluster (Positioned neatly below — □ ×) */
@@ -1548,7 +1552,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
   font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--accent-bar);
+  color: var(--accent-soft-text);
   flex-shrink: 0;
 }
 
@@ -1605,10 +1609,18 @@ html.is-sidebar-collapsed .collapsed-chrome {
 .build-progress-detail {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--accent-soft-subtext);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.build-progress[data-phase="ready"] .build-progress-detail {
+  color: var(--signal-running-text);
+}
+
+.build-progress[data-phase="error"] .build-progress-detail {
+  color: var(--conflict-text);
 }
 
 /* Conflict Action Bar */
@@ -1689,6 +1701,14 @@ html.is-sidebar-collapsed .collapsed-chrome {
 
 .log-line[data-stream="system"] .log-text {
   color: var(--accent-soft-text);
+}
+
+.log-line[data-stream="system"][data-level="warn"] .log-text {
+  color: var(--signal-warn);
+}
+
+.log-line[data-stream="system"][data-level="error"] .log-text {
+  color: var(--signal-error);
 }
 
 .log-line[data-level="warn"] {
@@ -3034,6 +3054,16 @@ html.is-sidebar-collapsed .collapsed-chrome {
 
 .term-xterm-host .xterm {
   height: 100%;
+}
+
+.term-xterm-host:not(.is-ctrl-pressed) .xterm:not(.enable-mouse-events).xterm-cursor-pointer,
+.term-xterm-host:not(.is-ctrl-pressed) .xterm:not(.enable-mouse-events) .xterm-cursor-pointer {
+  cursor: text;
+}
+
+.term-xterm-host:not(.is-ctrl-pressed) .xterm.enable-mouse-events.xterm-cursor-pointer,
+.term-xterm-host:not(.is-ctrl-pressed) .xterm.enable-mouse-events .xterm-cursor-pointer {
+  cursor: default;
 }
 
 .term-xterm-host .xterm-viewport {

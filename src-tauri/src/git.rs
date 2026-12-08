@@ -265,25 +265,25 @@ fn probe_repo_context(
     cwd: &Path,
     extra_paths: &[String],
     project_env: &BTreeMap<String, String>,
-) -> Result<RepoContext, GitSummary> {
+) -> Result<RepoContext, Box<GitSummary>> {
     if !cwd.is_dir() {
-        return Err(GitSummary::unavailable(
+        return Err(Box::new(GitSummary::unavailable(
             "error",
             Some(format!("项目目录不存在: {}", cwd.display())),
-        ));
+        )));
     }
 
     let env = build_fresh_project_env(extra_paths, project_env, false);
     let git_exe = match resolve_git_executable(cwd, &env) {
         Ok(p) => p,
         Err(GitExecError::GitNotFound(_)) => {
-            return Err(GitSummary::unavailable(
+            return Err(Box::new(GitSummary::unavailable(
                 "git_not_found",
                 Some("未在系统 PATH 中检测到 git 可执行文件，请先安装 Git 或配置 extraPaths".into()),
-            ));
+            )));
         }
         Err(GitExecError::Failed(msg)) => {
-            return Err(GitSummary::unavailable("error", Some(msg)));
+            return Err(Box::new(GitSummary::unavailable("error", Some(msg))));
         }
     };
 
@@ -295,10 +295,10 @@ fn probe_repo_context(
     ) {
         Ok(o) => o,
         Err(GitExecError::GitNotFound(m)) => {
-            return Err(GitSummary::unavailable("git_not_found", Some(m)));
+            return Err(Box::new(GitSummary::unavailable("git_not_found", Some(m))));
         }
         Err(GitExecError::Failed(m)) => {
-            return Err(GitSummary::unavailable("error", Some(m)));
+            return Err(Box::new(GitSummary::unavailable("error", Some(m))));
         }
     };
 
@@ -309,16 +309,16 @@ fn probe_repo_context(
             || lower.contains("not in a git directory")
             || lower.contains("must be run in a work tree")
         {
-            return Err(GitSummary::unavailable("not_a_repo", None));
+            return Err(Box::new(GitSummary::unavailable("not_a_repo", None)));
         }
-        return Err(GitSummary::unavailable(
+        return Err(Box::new(GitSummary::unavailable(
             "error",
             Some(if stderr_text.is_empty() {
                 format!("git rev-parse 退出码 {}", out.exit_code)
             } else {
                 stderr_text
             }),
-        ));
+        )));
     }
 
     let stdout_str = String::from_utf8_lossy(&out.stdout);
@@ -328,7 +328,7 @@ fn probe_repo_context(
     let git_dir_raw = lines.next().unwrap_or("").trim();
 
     if toplevel_raw.is_empty() {
-        return Err(GitSummary::unavailable("not_a_repo", None));
+        return Err(Box::new(GitSummary::unavailable("not_a_repo", None)));
     }
 
     let repo_root = PathBuf::from(toplevel_raw);
@@ -816,7 +816,7 @@ pub fn inspect_git_summary(
 ) -> GitSummary {
     let ctx = match probe_repo_context(cwd, extra_paths, project_env) {
         Ok(c) => c,
-        Err(summary) => return summary,
+        Err(summary) => return *summary,
     };
 
     match query_status_internal(&ctx, false) {
@@ -837,7 +837,7 @@ pub fn inspect_git_snapshot(
         Ok(c) => c,
         Err(summary) => {
             return GitSnapshot {
-                summary,
+                summary: *summary,
                 files: Vec::new(),
                 files_truncated: false,
                 commits: Vec::new(),

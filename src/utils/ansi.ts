@@ -10,15 +10,15 @@
 
 import { findHttpUrls, normalizeExternalUrl } from "./url";
 
-const ANSI_16_PALETTE: readonly string[] = [
-  "var(--ansi-0)",  // 0 black (readable on smoked glass dark bg)
+const ANSI_16_FG_PALETTE: readonly string[] = [
+  "var(--ansi-0)",  // 0 black (theme-readable on canvas)
   "var(--ansi-1)",  // 1 red
   "var(--ansi-2)",  // 2 green
   "var(--ansi-3)",  // 3 yellow
   "var(--ansi-4)",  // 4 blue
   "var(--ansi-5)",  // 5 magenta
   "var(--ansi-6)",  // 6 cyan
-  "var(--ansi-7)",  // 7 white
+  "var(--ansi-7)",  // 7 white (theme-readable on canvas)
   "var(--ansi-8)",  // 8 bright black
   "var(--ansi-9)",  // 9 bright red
   "var(--ansi-10)", // 10 bright green
@@ -26,32 +26,64 @@ const ANSI_16_PALETTE: readonly string[] = [
   "var(--ansi-12)", // 12 bright blue
   "var(--ansi-13)", // 13 bright magenta
   "var(--ansi-14)", // 14 bright cyan
-  "var(--ansi-15)", // 15 bright white
+  "var(--ansi-15)", // 15 bright white (theme-readable on canvas)
 ];
 
-function ansi256ToCss(code: number): string {
-  if (code < 0 || code > 255) return "";
-  if (code < 16) return ANSI_16_PALETTE[code];
+const ANSI_16_BG_PALETTE: readonly string[] = [
+  "var(--ansi-bg-0)",
+  "var(--ansi-bg-1)",
+  "var(--ansi-bg-2)",
+  "var(--ansi-bg-3)",
+  "var(--ansi-bg-4)",
+  "var(--ansi-bg-5)",
+  "var(--ansi-bg-6)",
+  "var(--ansi-bg-7)",
+  "var(--ansi-bg-8)",
+  "var(--ansi-bg-9)",
+  "var(--ansi-bg-10)",
+  "var(--ansi-bg-11)",
+  "var(--ansi-bg-12)",
+  "var(--ansi-bg-13)",
+  "var(--ansi-bg-14)",
+  "var(--ansi-bg-15)",
+];
+
+interface AnsiColorSpec {
+  ansiIndex: number | null;
+  css: string;
+}
+
+function ansi16Color(index: number, isFg: boolean): AnsiColorSpec {
+  return {
+    ansiIndex: index,
+    css: isFg ? ANSI_16_FG_PALETTE[index] : ANSI_16_BG_PALETTE[index],
+  };
+}
+
+function ansi256ToColorSpec(code: number, isFg: boolean): AnsiColorSpec | null {
+  if (code < 0 || code > 255) return null;
+  if (code < 16) return ansi16Color(code, isFg);
   if (code >= 232) {
     const level = 8 + (code - 232) * 10;
-    return `rgb(${level},${level},${level})`;
+    return { ansiIndex: null, css: `rgb(${level},${level},${level})` };
   }
   const idx = code - 16;
   const r = Math.floor(idx / 36);
   const g = Math.floor((idx % 36) / 6);
   const b = idx % 6;
   const map = (v: number) => (v === 0 ? 0 : 55 + v * 40);
-  return `rgb(${map(r)},${map(g)},${map(b)})`;
+  return { ansiIndex: null, css: `rgb(${map(r)},${map(g)},${map(b)})` };
 }
 
 interface SgrStyle {
-  fg: string | null;
-  bg: string | null;
+  fg: AnsiColorSpec | null;
+  bg: AnsiColorSpec | null;
   bold: boolean;
   dim: boolean;
   italic: boolean;
   underline: boolean;
   strike: boolean;
+  inverse: boolean;
 }
 
 function defaultStyle(): SgrStyle {
@@ -63,11 +95,14 @@ function defaultStyle(): SgrStyle {
     italic: false,
     underline: false,
     strike: false,
+    inverse: false,
   };
 }
 
 function hasAnyStyle(st: SgrStyle): boolean {
-  return Boolean(st.fg || st.bg || st.bold || st.dim || st.italic || st.underline || st.strike);
+  return Boolean(
+    st.fg || st.bg || st.bold || st.dim || st.italic || st.underline || st.strike || st.inverse
+  );
 }
 
 function applySgrParams(st: SgrStyle, rawParams: string): void {
@@ -85,6 +120,7 @@ function applySgrParams(st: SgrStyle, rawParams: string): void {
       st.italic = false;
       st.underline = false;
       st.strike = false;
+      st.inverse = false;
     } else if (p === 1) {
       st.bold = true;
     } else if (p === 2) {
@@ -93,6 +129,8 @@ function applySgrParams(st: SgrStyle, rawParams: string): void {
       st.italic = true;
     } else if (p === 4) {
       st.underline = true;
+    } else if (p === 7) {
+      st.inverse = true;
     } else if (p === 9) {
       st.strike = true;
     } else if (p === 22) {
@@ -102,25 +140,27 @@ function applySgrParams(st: SgrStyle, rawParams: string): void {
       st.italic = false;
     } else if (p === 24) {
       st.underline = false;
+    } else if (p === 27) {
+      st.inverse = false;
     } else if (p === 29) {
       st.strike = false;
     } else if (p >= 30 && p <= 37) {
-      st.fg = ANSI_16_PALETTE[p - 30];
+      st.fg = ansi16Color(p - 30, true);
     } else if (p === 39) {
       st.fg = null;
     } else if (p >= 90 && p <= 97) {
-      st.fg = ANSI_16_PALETTE[p - 90 + 8];
+      st.fg = ansi16Color(p - 90 + 8, true);
     } else if (p >= 40 && p <= 47) {
-      st.bg = ANSI_16_PALETTE[p - 40];
+      st.bg = ansi16Color(p - 40, false);
     } else if (p === 49) {
       st.bg = null;
     } else if (p >= 100 && p <= 107) {
-      st.bg = ANSI_16_PALETTE[p - 100 + 8];
+      st.bg = ansi16Color(p - 100 + 8, false);
     } else if (p === 38 || p === 48) {
       const isFg = p === 38;
       const mode = parts[i + 1];
       if (mode === 5 && i + 2 < parts.length) {
-        const col = ansi256ToCss(parts[i + 2]);
+        const col = ansi256ToColorSpec(parts[i + 2], isFg);
         if (isFg) st.fg = col;
         else st.bg = col;
         i += 2;
@@ -128,7 +168,7 @@ function applySgrParams(st: SgrStyle, rawParams: string): void {
         const r = Math.min(255, Math.max(0, parts[i + 2] || 0));
         const g = Math.min(255, Math.max(0, parts[i + 3] || 0));
         const b = Math.min(255, Math.max(0, parts[i + 4] || 0));
-        const col = `rgb(${r},${g},${b})`;
+        const col: AnsiColorSpec = { ansiIndex: null, css: `rgb(${r},${g},${b})` };
         if (isFg) st.fg = col;
         else st.bg = col;
         i += 4;
@@ -157,13 +197,14 @@ interface LinkSpan {
 
 function cloneStyle(st: SgrStyle): SgrStyle {
   return {
-    fg: st.fg,
-    bg: st.bg,
+    fg: st.fg ? { ...st.fg } : null,
+    bg: st.bg ? { ...st.bg } : null,
     bold: st.bold,
     dim: st.dim,
     italic: st.italic,
     underline: st.underline,
     strike: st.strike,
+    inverse: st.inverse,
   };
 }
 
@@ -411,6 +452,57 @@ export function renderAnsiToFragment(raw: string): DocumentFragment {
   return frag;
 }
 
+function resolveEffectiveColors(st: SgrStyle): { fg: string | null; bg: string | null } {
+  if (!st.inverse) {
+    const bg = st.bg
+      ? st.bg.ansiIndex !== null
+        ? ANSI_16_BG_PALETTE[st.bg.ansiIndex]
+        : st.bg.css
+      : null;
+
+    if (!st.fg) {
+      if (st.bg && (st.bg.ansiIndex === 7 || st.bg.ansiIndex === 15)) {
+        return { fg: "var(--ansi-on-bg-dark)", bg };
+      }
+      if (st.bg && st.bg.ansiIndex !== null) {
+        return { fg: "var(--ansi-on-bg-light)", bg };
+      }
+      return { fg: null, bg };
+    }
+
+    if (bg !== null && st.fg.ansiIndex !== null) {
+      if (st.fg.ansiIndex === 0 || st.fg.ansiIndex === 8) {
+        return { fg: "var(--ansi-on-bg-dark)", bg };
+      }
+      if (st.fg.ansiIndex === 7 || st.fg.ansiIndex === 15) {
+        return { fg: "var(--ansi-on-bg-light)", bg };
+      }
+    }
+
+    const fg = st.fg.ansiIndex !== null ? ANSI_16_FG_PALETTE[st.fg.ansiIndex] : st.fg.css;
+    return { fg, bg };
+  }
+
+  // SGR 7 Reverse Video: swap foreground and background while maintaining legibility on dark & light themes
+  const bg = st.fg
+    ? st.fg.ansiIndex === 0
+      ? ANSI_16_BG_PALETTE[0]
+      : st.fg.ansiIndex !== null
+      ? ANSI_16_FG_PALETTE[st.fg.ansiIndex]
+      : st.fg.css
+    : "var(--text-primary)";
+
+  const fg = st.bg
+    ? st.bg.ansiIndex !== null
+      ? ANSI_16_BG_PALETTE[st.bg.ansiIndex]
+      : st.bg.css
+    : st.fg?.ansiIndex === 0
+    ? "var(--ansi-on-bg-light)"
+    : "var(--bg-canvas)";
+
+  return { fg, bg };
+}
+
 function appendStyledSegment(parent: Node, text: string, st: SgrStyle): void {
   if (!text) return;
   if (!hasAnyStyle(st)) {
@@ -419,8 +511,9 @@ function appendStyledSegment(parent: Node, text: string, st: SgrStyle): void {
   }
 
   const span = document.createElement("span");
-  if (st.fg) span.style.color = st.fg;
-  if (st.bg) span.style.backgroundColor = st.bg;
+  const { fg, bg } = resolveEffectiveColors(st);
+  if (fg) span.style.color = fg;
+  if (bg) span.style.backgroundColor = bg;
   if (st.bold) span.style.fontWeight = "600";
   if (st.dim) span.style.opacity = "0.72";
   if (st.italic) span.style.fontStyle = "italic";

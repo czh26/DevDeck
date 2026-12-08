@@ -606,8 +606,10 @@ mod tests {
         fs::write(store.ui_state_path(), legacy_ui_json).unwrap();
         assert!(!store.load_ui_state().sidebar_collapsed);
 
-        let mut ui = UiState::default();
-        ui.sidebar_collapsed = true;
+        let ui = UiState {
+            sidebar_collapsed: true,
+            ..Default::default()
+        };
         store.save_ui_state(&ui).unwrap();
         assert!(store.load_ui_state().sidebar_collapsed);
     }

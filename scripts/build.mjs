@@ -76,6 +76,8 @@ const buildOptions = {
   ],
   outdir: DIST_DIR,
   bundle: true,
+  splitting: true,
+  chunkNames: "assets/chunks/[name]-[hash]",
   format: "esm",
   target: ["chrome109", "edge109"],
   sourcemap: isServe || isWatch ? "inline" : false,

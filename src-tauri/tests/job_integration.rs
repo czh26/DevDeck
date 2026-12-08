@@ -209,24 +209,26 @@ setInterval(() => {}, 60000);
     };
 
     let store = ConfigStore::with_dir(cfg_dir);
-    let mut cfg = WorkspaceConfig::default();
-    cfg.projects = vec![
-        make_proj("api", "api-server"),
-        make_proj("web_a", "admin-web"),
-        make_proj("web_b", "miniapp-bff"),
-    ];
-    cfg.groups = vec![
-        ProjectGroup {
-            id: "grp_a".into(),
-            name: "电商联调".into(),
-            project_ids: vec!["api".into(), "web_a".into()],
-        },
-        ProjectGroup {
-            id: "grp_b".into(),
-            name: "小程序联调".into(),
-            project_ids: vec!["api".into(), "web_b".into()],
-        },
-    ];
+    let cfg = WorkspaceConfig {
+        projects: vec![
+            make_proj("api", "api-server"),
+            make_proj("web_a", "admin-web"),
+            make_proj("web_b", "miniapp-bff"),
+        ],
+        groups: vec![
+            ProjectGroup {
+                id: "grp_a".into(),
+                name: "电商联调".into(),
+                project_ids: vec!["api".into(), "web_a".into()],
+            },
+            ProjectGroup {
+                id: "grp_b".into(),
+                name: "小程序联调".into(),
+                project_ids: vec!["api".into(), "web_b".into()],
+            },
+        ],
+        ..Default::default()
+    };
     store.save_config(&cfg).unwrap();
 
     let pm = ProcessManager::new(store);
@@ -439,40 +441,42 @@ setInterval(() => {}, 60000);
     .unwrap();
 
     let store = ConfigStore::with_dir(cfg_dir);
-    let mut cfg = WorkspaceConfig::default();
-    cfg.projects = vec![
-        ProjectConfig {
-            id: "be".into(),
-            name: "api".into(),
-            cwd: work_dir.to_string_lossy().to_string(),
-            command: "node".into(),
-            args: vec![backend_js.to_string_lossy().to_string()],
-            stop_command: None,
-            stop_timeout_ms: 3000,
-            extra_paths: vec![],
-            env: BTreeMap::new(),
-            expected_port: Some(free_port),
-            auto_open_browser: false,
-        },
-        ProjectConfig {
-            id: "fe".into(),
-            name: "web".into(),
-            cwd: work_dir.to_string_lossy().to_string(),
-            command: "node".into(),
-            args: vec![frontend_js.to_string_lossy().to_string()],
-            stop_command: None,
-            stop_timeout_ms: 3000,
-            extra_paths: vec![],
-            env: BTreeMap::new(),
-            expected_port: None,
-            auto_open_browser: false,
-        },
-    ];
-    cfg.groups = vec![ProjectGroup {
-        id: "grp_ready".into(),
-        name: "一键启动测试".into(),
-        project_ids: vec!["be".into(), "fe".into()],
-    }];
+    let cfg = WorkspaceConfig {
+        projects: vec![
+            ProjectConfig {
+                id: "be".into(),
+                name: "api".into(),
+                cwd: work_dir.to_string_lossy().to_string(),
+                command: "node".into(),
+                args: vec![backend_js.to_string_lossy().to_string()],
+                stop_command: None,
+                stop_timeout_ms: 3000,
+                extra_paths: vec![],
+                env: BTreeMap::new(),
+                expected_port: Some(free_port),
+                auto_open_browser: false,
+            },
+            ProjectConfig {
+                id: "fe".into(),
+                name: "web".into(),
+                cwd: work_dir.to_string_lossy().to_string(),
+                command: "node".into(),
+                args: vec![frontend_js.to_string_lossy().to_string()],
+                stop_command: None,
+                stop_timeout_ms: 3000,
+                extra_paths: vec![],
+                env: BTreeMap::new(),
+                expected_port: None,
+                auto_open_browser: false,
+            },
+        ],
+        groups: vec![ProjectGroup {
+            id: "grp_ready".into(),
+            name: "一键启动测试".into(),
+            project_ids: vec!["be".into(), "fe".into()],
+        }],
+        ..Default::default()
+    };
     store.save_config(&cfg).unwrap();
 
     let pm = ProcessManager::new(store);
@@ -634,4 +638,140 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
     );
 
     pm.stop_project("prj_webpack").await.unwrap();
+}
+
+/// Verifies:
+/// 1. `start_group` cleans up its `CancellationToken` from `group_tokens` upon normal completion.
+/// 2. A custom `node custom_loader.js` command (not matching known bundler filenames) that binds a
+///    port first and emits bundler progress later reverts prematurely promoted `Running` back to
+///    `Starting` until compilation finishes, and does not open browser on `Failed to compile`.
+/// 3. `restart_project` holds per-project `op_lock` across the 120ms settle window so a concurrent
+///    `stop_project` issued during restart leaves the project `Stopped` (never resurrected).
+#[tokio::test]
+async fn test_restart_lock_atomicity_group_token_cleanup_and_late_bundler_revert() {
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    fs::create_dir_all(&work_dir).unwrap();
+
+    // Custom script name intentionally contains no bundler keyword (`custom_loader.js`)
+    let custom_loader = work_dir.join("custom_loader.js");
+    fs::write(
+        &custom_loader,
+        r#"
+const http = require('http');
+const server = http.createServer((req, res) => res.end('dev'));
+server.listen(0, '127.0.0.1', () => {
+  const port = server.address().port;
+  console.log('Listening on http://127.0.0.1:' + port + '/');
+  setTimeout(() => {
+    console.error('<s> [webpack.Progress] 35% building 100/300 modules 5 active app.js');
+  }, 180);
+  setTimeout(() => {
+    console.log(' ERROR  Failed to compile with 1 error');
+  }, 420);
+});
+process.on('SIGINT', () => server.close(() => process.exit(0)));
+"#,
+    )
+    .unwrap();
+
+    let store = ConfigStore::with_dir(cfg_dir);
+    let cfg = WorkspaceConfig {
+        projects: vec![ProjectConfig {
+            id: "prj_custom".into(),
+            name: "custom-dev".into(),
+            cwd: work_dir.to_string_lossy().to_string(),
+            command: "node".into(),
+            args: vec![custom_loader.to_string_lossy().to_string()],
+            stop_command: None,
+            stop_timeout_ms: 3000,
+            extra_paths: vec![],
+            env: BTreeMap::new(),
+            expected_port: None,
+            auto_open_browser: true,
+        }],
+        groups: vec![ProjectGroup {
+            id: "grp_single".into(),
+            name: "单项目组".into(),
+            project_ids: vec!["prj_custom".into()],
+        }],
+        ..Default::default()
+    };
+    store.save_config(&cfg).unwrap();
+
+    let pm = ProcessManager::new(store);
+    pm.set_ctrl_c_helper_override(Some(devdeck_bin()));
+
+    // 1. start_group normal completion must remove its CancellationToken
+    pm.start_group("grp_single").await.unwrap();
+    assert_eq!(
+        pm.active_group_token_count(),
+        0,
+        "Completed start_group must not leak CancellationToken in group_tokens"
+    );
+
+    // 2. Port binds immediately (-> Running), then at ~180ms progress arrives (-> reverts to Starting!),
+    //    then at ~420ms compile fails (-> phase=error, browser NEVER auto-opened).
+    let mut saw_reverted_starting = false;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        pm.refresh_managed_project_ports().await;
+        let snap = pm.get_workspace_snapshot().await;
+        let st = &snap.states["prj_custom"];
+        if st
+            .build_progress
+            .as_ref()
+            .is_some_and(|b| b.phase == "building" && b.percent == Some(35))
+        {
+            assert_eq!(
+                st.status,
+                ProjectStatus::Starting,
+                "Late initial bundler progress must revert premature Running back to Starting"
+            );
+            saw_reverted_starting = true;
+            break;
+        }
+    }
+    assert!(saw_reverted_starting, "Expected to observe 35% building state");
+
+    // Wait past compile failure
+    let mut saw_error_phase = false;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        pm.refresh_managed_project_ports().await;
+        let snap = pm.get_workspace_snapshot().await;
+        let st = &snap.states["prj_custom"];
+        if st.build_progress.as_ref().is_some_and(|b| b.phase == "error") {
+            saw_error_phase = true;
+            break;
+        }
+    }
+    assert!(saw_error_phase, "Expected phase=error after compile failure");
+    assert!(
+        !pm.was_browser_opened("prj_custom"),
+        "Browser must not auto-open when build phase is error"
+    );
+
+    // 3. Concurrent stop_project issued mid-restart (during the 120ms settle window) must wait
+    //    for restart_project's op_lock and stop the restarted service cleanly.
+    let pm_restart = Arc::clone(&pm);
+    let restart_task = tokio::spawn(async move { pm_restart.restart_project("prj_custom").await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    pm.stop_project("prj_custom").await.unwrap();
+    let restart_res = restart_task.await.unwrap().unwrap();
+    assert!(matches!(restart_res, StartResult::Started { .. }));
+    assert!(
+        !pm.was_browser_opened("prj_custom"),
+        "Restart must never trigger auto_open_browser"
+    );
+
+    let final_snap = pm.get_workspace_snapshot().await;
+    assert_eq!(
+        final_snap.states["prj_custom"].status,
+        ProjectStatus::Stopped,
+        "stop_project issued during restart settle window must leave project Stopped"
+    );
 }

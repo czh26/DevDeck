@@ -59,8 +59,17 @@ class AppStore {
   private sidebarCollapsedListeners = new Set<Listener>();
   private stateListeners = new Set<StateChangeListener>();
   private uiSaveTimer: number | null = null;
+  private hasHydrated = false;
+  private uiMutationEpoch = 0;
+  private pendingSelfConfigTimers: number[] = [];
 
-  hydrate(snapshot: WorkspaceSnapshot): void {
+  hydrate(snapshot: WorkspaceSnapshot, opts?: { preserveUnsavedUiState?: boolean }): void {
+    const isInitial = !this.hasHydrated;
+    const prevActiveProjectId = this.uiState.activeProjectId;
+    const prevActiveTab = this.uiState.activeTab;
+    const prevSubTab = this.uiState.consoleSubTab;
+    const prevSidebarCollapsed = this.uiState.sidebarCollapsed;
+
     const normalizedTheme = normalizeThemeId(snapshot.config.settings?.theme);
     this.config = {
       ...snapshot.config,
@@ -72,21 +81,36 @@ class AppStore {
     };
     applyThemeToDocument(normalizedTheme);
 
-    this.uiState = {
-      ...this.uiState,
-      ...snapshot.uiState,
-      activeTab: snapshot.uiState.activeTab === "ports" ? "ports" : "workspace",
-      consoleSubTab:
-        snapshot.uiState.consoleSubTab === "git"
-          ? "git"
-          : snapshot.uiState.consoleSubTab === "terminal"
-          ? "terminal"
-          : "logs",
-      gitViewMode: snapshot.uiState.gitViewMode === "flat" ? "flat" : "tree",
-      gitAllBranches: snapshot.uiState.gitAllBranches !== false,
-      terminalShell: snapshot.uiState.terminalShell || "powershell",
-      sidebarCollapsed: Boolean(snapshot.uiState.sidebarCollapsed),
-    };
+    const preserveLocalUi =
+      !isInitial && (this.uiSaveTimer !== null || Boolean(opts?.preserveUnsavedUiState));
+
+    if (preserveLocalUi) {
+      this.uiState = {
+        ...this.uiState,
+        window: this.uiState.window ?? snapshot.uiState.window,
+      };
+    } else {
+      this.uiState = {
+        ...this.uiState,
+        ...snapshot.uiState,
+        activeTab: snapshot.uiState.activeTab === "ports" ? "ports" : "workspace",
+        consoleSubTab:
+          snapshot.uiState.consoleSubTab === "git"
+            ? "git"
+            : snapshot.uiState.consoleSubTab === "terminal"
+            ? "terminal"
+            : "logs",
+        gitViewMode: snapshot.uiState.gitViewMode === "flat" ? "flat" : "tree",
+        gitAllBranches: snapshot.uiState.gitAllBranches !== false,
+        terminalShell: snapshot.uiState.terminalShell || "powershell",
+        sidebarCollapsed: Boolean(snapshot.uiState.sidebarCollapsed),
+      };
+    }
+
+    const validGroupIds = new Set(this.config.groups.map((g) => g.id));
+    this.uiState.collapsedGroupIds = (this.uiState.collapsedGroupIds ?? []).filter((gid) =>
+      validGroupIds.has(gid)
+    );
 
     this.states.clear();
     for (const [id, st] of Object.entries(snapshot.states)) {
@@ -110,11 +134,21 @@ class AppStore {
       this.uiState.activeProjectId = this.config.projects[0].id;
     }
 
+    this.hasHydrated = true;
+
     this.notifyConfig();
-    this.notifySidebarCollapsed();
-    this.notifyTab();
-    this.notifySubTab();
-    this.notifySelection();
+    if (isInitial || this.uiState.sidebarCollapsed !== prevSidebarCollapsed) {
+      this.notifySidebarCollapsed();
+    }
+    if (isInitial || this.uiState.activeTab !== prevActiveTab) {
+      this.notifyTab();
+    }
+    if (isInitial || this.uiState.consoleSubTab !== prevSubTab) {
+      this.notifySubTab();
+    }
+    if (isInitial || this.uiState.activeProjectId !== prevActiveProjectId) {
+      this.notifySelection();
+    }
   }
 
   getProject(id: string | null | undefined): ProjectConfig | undefined {
@@ -241,30 +275,86 @@ class AppStore {
         theme: normalizedTheme,
       },
     };
-    await api.saveWorkspaceConfig(sanitizedConfig);
+
+    const timerId = window.setTimeout(() => {
+      const idx = this.pendingSelfConfigTimers.indexOf(timerId);
+      if (idx >= 0) {
+        this.pendingSelfConfigTimers.splice(idx, 1);
+      }
+    }, 2500);
+    this.pendingSelfConfigTimers.push(timerId);
+
+    try {
+      await api.saveWorkspaceConfig(sanitizedConfig);
+    } catch (err) {
+      window.clearTimeout(timerId);
+      const idx = this.pendingSelfConfigTimers.indexOf(timerId);
+      if (idx >= 0) {
+        this.pendingSelfConfigTimers.splice(idx, 1);
+      }
+      throw err;
+    }
+
     this.config = sanitizedConfig;
     applyThemeToDocument(normalizedTheme);
+
+    const validProjectIds = new Set(sanitizedConfig.projects.map((p) => p.id));
+    for (const id of Array.from(this.states.keys())) {
+      if (!validProjectIds.has(id)) {
+        this.states.delete(id);
+      }
+    }
     for (const p of sanitizedConfig.projects) {
       if (!this.states.has(p.id)) {
         this.states.set(p.id, defaultStoppedState(p.id));
       }
     }
+
+    const validGroupIds = new Set(sanitizedConfig.groups.map((g) => g.id));
+    const prevCollapsedLen = this.uiState.collapsedGroupIds.length;
+    this.uiState.collapsedGroupIds = this.uiState.collapsedGroupIds.filter((gid) =>
+      validGroupIds.has(gid)
+    );
+    let uiMutated = this.uiState.collapsedGroupIds.length !== prevCollapsedLen;
+
+    let selectionChanged = false;
     if (
       this.uiState.activeProjectId &&
       !sanitizedConfig.projects.some((p) => p.id === this.uiState.activeProjectId)
     ) {
       this.uiState.activeProjectId = sanitizedConfig.projects[0]?.id ?? null;
-      this.scheduleUiStateSave();
-      this.notifySelection();
+      uiMutated = true;
+      selectionChanged = true;
     } else if (!this.uiState.activeProjectId && sanitizedConfig.projects.length > 0) {
       this.uiState.activeProjectId = sanitizedConfig.projects[0].id;
+      uiMutated = true;
+      selectionChanged = true;
+    }
+
+    if (uiMutated) {
       this.scheduleUiStateSave();
-      this.notifySelection();
     }
     this.notifyConfig();
+    if (selectionChanged) {
+      this.notifySelection();
+    }
+  }
+
+  consumeSelfConfigEvent(): boolean {
+    const timerId = this.pendingSelfConfigTimers.shift();
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      return true;
+    }
+    return false;
+  }
+
+  getUiMutationEpoch(): number {
+    return this.uiMutationEpoch;
   }
 
   scheduleUiStateSave(): void {
+    this.uiMutationEpoch += 1;
     if (this.uiSaveTimer !== null) {
       window.clearTimeout(this.uiSaveTimer);
     }
@@ -272,6 +362,13 @@ class AppStore {
       this.uiSaveTimer = null;
       api.saveUiState(this.uiState).catch(() => {});
     }, 260);
+  }
+
+  async flushUiStateSave(): Promise<void> {
+    if (this.uiSaveTimer === null) return;
+    window.clearTimeout(this.uiSaveTimer);
+    this.uiSaveTimer = null;
+    await api.saveUiState(this.uiState).catch(() => {});
   }
 
   onConfig(fn: Listener): () => void {

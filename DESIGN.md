@@ -14,7 +14,7 @@
   1. **单向数据流 + 极简 `Store`**：前端只维护轻量的 UI 视图状态（当前选中的项目 ID、搜索词、当前面板 Tab），业务状态真相始终在 Rust 后端。
   2. **按 `data-project-id` 批量局部更新 DOM**：由于同一基础服务（如 `api-server`）可同时归属多个联调分组，项目状态（五态状态、运行时长、实测端口、访问 URL）变更时，统一通过 `document.querySelectorAll('[data-project-id="..."]')` 批量同步对应卡片节点的属性与文本，绝不整列表 `innerHTML` 重建，也避免单节点 `querySelector` 漏更共享卡片。
   3. **事件委托（Event Delegation）**：侧边栏项目卡片、端口表格操作按钮统一在父容器绑定监听，避免反复绑定/销毁事件引发内存泄漏。
-  4. **原生 CSS Variables + Flex/Grid**：无 CSS-in-JS 运行时开销，内置深色极客主题；状态过滤（如「仅看报错」）基于 Rust 端标注的 `data-level="error"` 通过外层容器属性选择器切换显隐，实现 **0ms 纯 CSS 过滤**；关键词搜索采用 Chromium 原生 **`CSS.highlights` API** 高亮，不破坏 ANSI `<span>` 结构与鼠标文本选区。
+  4. **原生 CSS Variables + Flex/Grid**：无 CSS-in-JS 运行时开销，内置 **7 套低饱和莫兰迪主题（3 深 + 4 浅）**；状态过滤（如「仅看报错」）基于 Rust 端标注的 `data-level="error"` 通过外层容器属性选择器切换显隐，实现 **0ms 纯 CSS 过滤**；关键词搜索采用 Chromium 原生 **`CSS.highlights` API** 高亮，不破坏 ANSI `<span>` 结构与鼠标文本选区。
 * **高频日志流性能与交互保障（决定丝滑度的核心）**：
   1. **按需单通道订阅 + 双重内存硬上限**：Rust 端为每个项目维护带单调递增序号 `seq: u64` 的 **环形缓冲区（默认上限 `3000` 行且单项目总字节上限 `1MB`）**；前端**仅订阅当前激活查看的项目日志流**（以 **50ms 批量聚合 + Tauri v2 `Channel`** 推送），后台未查看的运行中项目**零日志 IPC 序列化开销**。
   2. **批量挂载与视口补偿防跳字裁剪**：前端日志容器采用 **`DocumentFragment` 一次性批量插入**，配合 `requestAnimationFrame` 合并滚动；当用户上滚回看报错或框选复制文本（`autoScroll === false`）时，**自动暂停头部 DOM 节点裁剪**（设 `10000` 行硬上限兜底；若触发兜底裁剪头部节点，同步扣减 `container.scrollTop -= removedHeight` 补偿滚动偏移），防止阅读位置跳动或选中态丢失，待恢复自动滚动时再一次性裁剪回 `3000` 行。
@@ -52,7 +52,7 @@ flowchart LR
 
     subgraph OS["Windows 操作系统"]
         Job["Win32 Job Object (JOB_LIST原子入组 + HANDLE_LIST白名单 + IOCP归零监听)"]
-        Net["TCP IPv4 / IPv6 监听表 + RFC1918物理网卡筛选"]
+        Net["TCP IPv4 / IPv6 监听表 (GetExtendedTcpTable)"]
         FS["项目目录 & %APPDATA% 配置目录 & 注册表 Environment"]
     end
 
@@ -82,18 +82,17 @@ flowchart LR
 * **工作分组（Workspace Group）与共享服务智能协同**：
   * 将关联的前后端服务组成一个分组（例如「电商联调」= `api-server` + `admin-web` + `h5-app`），同一底层服务可被多个分组共同引用；
   * **智能编排一键全启（`start_group`）**：
-    * 支持 `CancellationToken`（执行中途点击停止或前序项目启动崩溃/触发端口冲突时立即熔断中止后续编排）；
-    * 若组内引用的共享项目已处于 `Running` 状态，直接复用并跳过重启；
-    * 原生支持 **「端口就绪触发（`waitForPortReady` + 超时兜底）」**——对配置了 `expectedPort` 的后端服务，一旦其实测端口进入 `LISTEN` 状态，立即拉起后续前端项目，告别死等与代理 `ECONNREFUSED` 刷屏；对无 `expectedPort` 的纯后台 Worker 或外部容器项目自动回退至 `startupDelayMs` 延时，不死等超时。
+    * 支持 `CancellationToken`（执行中途点击停止或前序项目启动崩溃/触发端口冲突时立即熔断中止后续编排，正常结束自动清理 Token）；
+    * 若组内引用的共享项目已处于 `Running` / `Starting` 状态，直接复用并跳过重启；
+    * 按组内编排顺序立即依次拉起服务，无阻塞等待。
   * **多分组引用感知的一键全停（`stop_group`）**：
     * 按组内 `projectIds` **逆序**（先停前端/上层业务，后停后端 API/底座服务）执行优雅停机；
     * **共享服务保护策略**：若组内某个项目（如 `api-server`）同时归属于其他**当前仍有运行中服务的分组**（如「小程序联调」分组仍在运行），则**自动跳过停止该共享项目**，并在返回结果与界面顶部 Toast 明确提示：**「已跳过共享服务 `api-server`（『小程序联调』分组仍在运行中）」**；仅当无其他活跃分组依赖时才一并关停。
   * 顶部实时汇总工作台运行状态（如 `运行中 3 / 5`）。
 * **单项目五态状态机与快捷操作**：
   * **五态互斥状态机**：每个项目由独立异步互斥锁保护，严格流转于 `Stopped | Starting | Running | Stopping | Crashed` 五种状态，防止双击连点重复创建 Job 泄漏句柄或「停止中」并发触发「重启」竞态；
-  * **访问地址智能重写与跳转**：实测端口与访问地址高亮显示（如 `http://localhost:5173`），点击直达默认浏览器；当服务绑定全网卡 `0.0.0.0:xxxx` 或 `[::]:xxxx` 时，底层标记「局域网可达」，但本机跳转地址**自动重写为 `http://localhost:xxxx`**（规避 Windows 浏览器访问 `0.0.0.0` 报 `ERR_ADDRESS_INVALID`）；`autoOpenBrowser` 仅在单次 `start_project` 首次就绪时触发，`restart_project` 不重复弹新标签页；若发生端口顺延（如期望 `5173` 实际变为 `5174`），醒目显示 `⚠ 端口偏移 5173 → 5174`；
-  * **局域网真机调试二维码**：筛选 `OperStatus == Up`、物理以太网/Wi-Fi（`IfType ∈ {6, 71}`）、具备默认网关且属于 RFC1918 私网段（剔除 `198.18.0.0/15` Clash/Mihomo TUN 虚拟网卡与 `169.254.0.0/16` 链路本地地址）的物理网卡生成二维码并提供多网卡切换；若服务仅绑定 `127.0.0.1`/`::1` 提示追加 `--host`；若仅检测到 IPv6 `[::]:port` 而无 IPv4 `0.0.0.0:port`（如 Rust Tokio / Python 在 Windows 下默认 `IPV6_V6ONLY = TRUE`），展示前对 `lan_ip:port` 执行 `30ms` 本地 TCP 探活，不通时精准提示开启双栈监听或放行 Windows「公用网络」防火墙；
-  * 一键用指定编辑器打开目录（VS Code / Cursor / WebStorm / IDEA，附带 `CREATE_NO_WINDOW` 防 `.cmd` 闪黑框）、一键打开资源管理器。
+  * **访问地址智能重写与跳转**：日志与内置终端中的 URL 支持 `Ctrl + 左键`（或日志右键菜单）直达默认浏览器；当服务绑定全网卡 `0.0.0.0:xxxx` 或 `[::]:xxxx` 时，本机跳转地址**自动重写为 `http://localhost:xxxx`**（规避 Windows 浏览器访问 `0.0.0.0` 报 `ERR_ADDRESS_INVALID`）；`autoOpenBrowser` 仅在单次 `start_project` 首次就绪时触发，`restart_project` 全程持锁重启且不重复弹新标签页；若发生端口顺延（如期望 `5173` 实际变为 `5174`），醒目显示 `⚠ 端口偏移 5173 → 5174`；
+  * 一键用指定编辑器打开目录（VS Code / Cursor / WebStorm / IDEA，支持可选管理员提权，附带 `CREATE_NO_WINDOW` 防 `.cmd` 闪黑框）、一键打开资源管理器。
 
 #### 1.2 Windows 底层难点与 Rust 解决方案
 
@@ -197,25 +196,22 @@ sequenceDiagram
 ## 4. 界面信息架构与「极致低内存托盘模式」
 
 ```text
-+---------------------------------------------------------------------------------+
-| [DevDeck]   [ 项目工作台 ]  [ 端口监控 (4) ]               [+ 添加项目] [设置]  |
-+------------------------+--------------------------------------------------------+
-| 分组: 电商联调  [▶][■] |  admin-web   ● 运行中 (01:24:10)      实测 :5173       |
-|  ● api-server   :8080  |  🔗 http://localhost:5173 [打开] [📱局域网二维码▾]    |
-|  ● admin-web    :5173  |  [↻ 重启] [■ 停止] [IDE打开] [资源管理器]              |
-|  ○ h5-mobile           +--------------------------------------------------------+
-|                        | ⚠ 端口 5173 被 node.exe(18420) 占用 [强杀启动][忽略顺延]|
-| 分组: 小程序联调[▶][■] +--------------------------------------------------------+
-|  ● api-server   :8080  |  VITE v6.x  ready in 312 ms                            |
-|  ○ miniapp-bff         |  ➜  Local:   http://localhost:5173/                    |
-|                        |  ➜  Network: http://192.168.1.15:5173/                 |
-| 未分组项目              |  [17:20:03] hmr update /src/App.vue                    |
-|  ○ rust-axum-api       |  ... (按需流式日志 · 暂停滚动视口补偿防跳字)           |
-|                        +--------------------------------------------------------+
-|                        | [🔍 搜索...] [仅看报错] [自动滚动✓] [复制报错栈] [清屏] |
-+------------------------+--------------------------------------------------------+
-| 系统托盘极轻驻留: 关闭窗口销毁 WebView2 (< 10MB)，左键单击秒级唤醒 / 右键快捷菜单 |
-+---------------------------------------------------------------------------------+
++--------------------------+-----------------------------------------------------------+
+| [◫] [>_] DevDeck  [⚙][+] |  admin-web                                      —   □   × |
+| [   工作台   |  端口 4  ] |  ● 运行中 01:24:10  ⎇ main       [↻重启][IDE][目录][配置][■停止] |
+| [ 🔍 筛选项目或分组... ] |  D:\work\ecom-monorepo\packages\admin-web                 |
+|                          +-----------------------------------------------------------+
+| ⌄ 电商联调 (3)   [▶][■]  | [ 实时日志 | Git 状态 | 终端 ] [🔍 搜索(Ctrl+F)] 仅看报错 自动滚动 |
+|   ● api-server     :8080 +-----------------------------------------------------------+
+| ┃ ● admin-web      :5173 |  ⚠ 端口 5173 被 node.exe(18420) 占用 [强杀启动][忽略顺延] |
+|   ○ h5-mobile            +-----------------------------------------------------------+
+|                          |  VITE v6.x  ready in 312 ms                               |
+| ⌄ 小程序联调 (2) [▶][■]  |  ➜  Local:   http://localhost:5173/  (Ctrl+左键打开)      |
+|   ● api-server     :8080 |  [17:20:03] hmr update /src/App.vue                       |
+|   ○ miniapp-bff          |  ... (按需流式日志 · 暂停滚动视口补偿防跳字)              |
++--------------------------+-----------------------------------------------------------+
+| 系统托盘极轻驻留: 关闭窗口销毁 WebView2 (< 10MB)，左键单击秒级唤醒 / 右键快捷菜单    |
++--------------------------------------------------------------------------------------+
 ```
 
 ### 杀手级内存优化：托盘驻留释放 WebView2 及 5 项底层防坑保障
@@ -239,7 +235,9 @@ sequenceDiagram
 {
   "version": 1,
   "settings": {
+    "theme": "mist-blue",
     "defaultEditor": "code",
+    "openEditorAsAdmin": true,
     "minimizeToTray": true,
     "releaseWebviewOnTray": true,
     "maxLogLines": 3000,
@@ -251,10 +249,7 @@ sequenceDiagram
     {
       "id": "grp_ecom",
       "name": "电商全栈联调",
-      "projectIds": ["prj_api", "prj_admin", "prj_h5"],
-      "waitForPortReady": true,
-      "readyTimeoutMs": 15000,
-      "startupDelayMs": 500
+      "projectIds": ["prj_api", "prj_admin", "prj_h5"]
     }
   ],
   "projects": [
@@ -307,15 +302,16 @@ sequenceDiagram
 | **进程与编排** | `start_project` | `(id: String, skip_precheck: bool) -> StartResult` | 刷新并展开注册表 PATH → 2ms 双栈预检 → `JOB_LIST + HANDLE_LIST` 原子入组启动 |
 | | `stop_project` | `(id: String) -> ()` | 三级优雅退出（`stopCommand` / 防复用隔离 `Ctrl+C` / 等待 IOCP 归零超时后 `TerminateJobObject`） |
 | | `restart_project` | `(id: String) -> StartResult` | 停止并等待 Job 归零与端口释放后重新启动（不重复触发 `autoOpenBrowser`） |
-| | `start_group` | `(group_id: String) -> ()` | 复用已运行共享服务，按端口就绪（`waitForPortReady`）或延时编排拉起分组（支持中途取消与冲突熔断） |
+| | `start_group` | `(group_id: String) -> ()` | 复用已运行共享服务，按组内顺序立即依次拉起服务（支持中途取消与冲突熔断） |
 | | `stop_group` | `(group_id: String) -> StopGroupResult` | 逆序优雅停机；**自动跳过仍被其他运行中分组引用的共享项目，并返回跳过项目及所属活跃分组列表供前端提示** |
 | **按需日志流** | `subscribe_project_logs` | `(id: String, on_log: Channel<LogStreamPayload>) -> ()` | 切换激活项目时调用：自动回收旧通道，先推 `Snapshot`，再按 `seq` 推 `Append / ReplaceLine / Clear` |
 | | `unsubscribe_project_logs` | `() -> ()` | 切离日志页时主动释放当前日志通道订阅 |
 | | `clear_project_logs` | `(id: String) -> ()` | 清空指定项目的 Rust 内存环形日志缓冲并广播 `Clear` |
 | **端口与网络** | `list_listening_ports` | `(only_dev: bool) -> Vec<PortInfo>` | Win32 双栈 `LISTEN` 扫描 + Job PID 归属匹配 + Docker/WSL 与内部受管项目识别 |
 | | `kill_process_safe` | `(pid: u32, create_time: u64) -> ()` | 校验宿主保护名单与 `create_time` 防 PID 复用后安全终止外部冲突进程 |
-| | `get_lan_qr_info` | `(project_id: String) -> LanQrInfo` | 过滤 Clash/WSL/VMware 虚拟网卡返回 RFC1918 物理网卡列表，并对纯 IPv6 监听执行 `30ms` 可达性探活 |
-| **系统便捷** | `open_in_editor` | `(project_id: String) -> ()` | 解析 `.cmd`/`.exe` 并以 `CREATE_NO_WINDOW` 调用配置的 IDE 打开受管项目目录 |
+| **内置终端** | `start_or_attach_terminal` | `(project_id, shell, cols, rows, force_restart, on_event) -> TerminalSessionInfo` | 单次 UAC 提权宿主复用 + ConPTY 交互会话连接与 128KB 缓冲回放 |
+| | `clear_terminal_buffer` | `(project_id: String) -> ()` | 清空指定项目终端会话的后端 `SessionBuffer` 历史回放缓冲 |
+| **系统便捷** | `open_in_editor` | `(project_id: String) -> ()` | 解析 `.cmd`/`.exe` 并调用配置的全局 IDE 打开受管项目目录 |
 | | `open_in_explorer` | `(project_id: String) -> ()` | 在 Windows 资源管理器中打开受管项目目录 |
 
 ---
@@ -338,14 +334,18 @@ DevDeck/
 │   ├── views/
 │   │   ├── sidebar.ts          # 分组与卡片列表 (事件委托 + querySelectorAll 多分组同步)
 │   │   ├── logView.ts          # 按需日志流 + 视口补偿裁剪 + CSS.highlights 搜索 + 报错过滤
+│   │   ├── gitView.ts          # 只读 Git 改动文件树与 SVG 提交分支图谱
+│   │   ├── terminalView.ts     # 按需动态加载 xterm.js + 管理员 ConPTY 交互终端
 │   │   ├── portTable.ts        # 端口监控与三重防误杀表格
-│   │   └── projectModal.ts     # 添加/编辑项目与分组弹窗 (原生 <dialog>)
+│   │   └── projectModal.ts     # 添加/编辑项目、分组、删除确认与全局设置弹窗 (原生 <dialog>)
 │   ├── utils/
-│   │   ├── ansi.ts             # ANSI SGR 解析 + 控制码清洗 + 防 XSS 转义
+│   │   ├── ansi.ts             # ANSI SGR 解析 (含反色) + URL 识别 + 防 XSS DOM 渲染
 │   │   ├── dom.ts              # 极简 DOM 辅助工具
-│   │   └── qrcode.ts           # 局域网调试二维码生成 (纯前端轻量 SVG)
+│   │   ├── gitGraph.ts         # Git 文件树压缩与拓扑泳道布局算法
+│   │   ├── theme.ts            # 7 套莫兰迪主题元数据与 xterm 主题映射
+│   │   └── url.ts              # HTTP/HTTPS 链接提取与本地通配地址规范化
 │   └── styles/
-│       ├── tokens.css          # CSS Variables (深色极客主题色板/字号/间距)
+│       ├── tokens.css          # CSS Variables (7 套深/浅莫兰迪主题色板/字号/间距)
 │       └── main.css            # 布局与组件样式
 └── src-tauri/                  # 100% Rust 核心逻辑
     ├── Cargo.toml
@@ -365,7 +365,7 @@ DevDeck/
         │   ├── mod.rs          # ProcessManager 五态状态机、共享服务引用计数保护与端口就绪编排
         │   ├── job_win.rs      # CreateProcessW(JOB_LIST+HANDLE_LIST)、IOCP 归零监听、安全 Ctrl+C 与兜底销毁
         │   └── log_buffer.rs   # Overlapped 管道按行 UTF-8/GBK 解码、跨块 CRLF、4KB 丢弃截断与双上限缓冲
-        ├── ports.rs            # 双栈 LISTEN 扫描、多端口选举、WinNAT 诊断、防误杀校验与 RFC1918 网卡筛选
+        ├── ports.rs            # 双栈 LISTEN 扫描、多端口选举、WinNAT 诊断与三重防误杀校验
         └── tray.rs             # 左键抬起异步唤醒、右键分组启停菜单、原生弹窗确认与全量优雅关停退出
 ```
 
@@ -389,7 +389,7 @@ DevDeck/
 ### 核心 Rust Crates
 * `tauri = "2"` + `tauri-plugin-single-instance` + `tauri-plugin-dialog` + `tauri-plugin-opener`
 * `tokio`（Overlapped 异步命名管道、IOCP 事件等待、50ms 定时批量刷日志、分组编排）
-* `windows`（Win32 `CreateProcessW` 扩展属性列表、`JobObjects` + IOCP、`GetExtendedTcpTable`、`GetAdaptersAddresses`、进程与注册表 API）
+* `windows`（Win32 `CreateProcessW` 扩展属性列表、`JobObjects` + IOCP、`ConPTY`、`GetExtendedTcpTable`、进程与注册表 API）
 * `which`（结合刷新后的 `PATH` 与 `PATHEXT` 精准解析 `.exe` / `.cmd` / `.bat` 绝对路径）
 * `encoding_rs`（高性能按行 UTF-8 回退 GBK 双编码无损解码）
 * `unicase` / `indexmap`（Windows 环境变量大小写不敏感有序合并）

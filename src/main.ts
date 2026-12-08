@@ -5,7 +5,8 @@ import {
   type ProjectRuntimeState,
 } from "./api/tauri";
 import { store } from "./store";
-import { byId, createEl, showToast } from "./utils/dom";
+import { byId, copyToClipboard, createEl, showToast } from "./utils/dom";
+import { normalizeExternalUrl } from "./utils/url";
 import { GitView } from "./views/gitView";
 import { LogView } from "./views/logView";
 import { PortTableView } from "./views/portTable";
@@ -184,9 +185,11 @@ async function bootstrap(): Promise<void> {
   store.onConfig(renderSummaryTooltips);
   store.onStateChange(renderSummaryTooltips);
 
-  // Custom right-click context menu (supports project rows, group headers, and general refresh)
+  // Custom right-click context menu (supports text/link copy, project rows, group headers, and general refresh)
   let contextTargetProject: ProjectConfig | null = null;
   let contextTargetGroup: ProjectGroup | null = null;
+  let contextSelectedText: string | null = null;
+  let contextTargetLinkUrl: string | null = null;
   let contextMenuOpen = false;
 
   const closeContextMenu = () => {
@@ -194,14 +197,20 @@ async function bootstrap(): Promise<void> {
     contextMenuOpen = false;
     contextTargetProject = null;
     contextTargetGroup = null;
+    contextSelectedText = null;
+    contextTargetLinkUrl = null;
     contextMenuEl.classList.add("is-hidden");
     contextMenuEl.replaceChildren();
   };
 
   const refreshWorkbench = async () => {
     try {
+      await store.flushUiStateSave();
+      const epochBefore = store.getUiMutationEpoch();
       const snap = await api.getWorkspaceSnapshot();
-      store.hydrate(snap);
+      store.hydrate(snap, {
+        preserveUnsavedUiState: store.getUiMutationEpoch() !== epochBefore,
+      });
       if (store.uiState.activeTab === "ports") {
         await portTable.refresh();
       } else {
@@ -236,13 +245,28 @@ async function bootstrap(): Promise<void> {
     x: number,
     y: number,
     project: ProjectConfig | null,
-    group: ProjectGroup | null
+    group: ProjectGroup | null,
+    selectedText: string | null,
+    linkUrl: string | null
   ) => {
     contextTargetProject = project;
     contextTargetGroup = group;
+    contextSelectedText = selectedText;
+    contextTargetLinkUrl = linkUrl;
     contextMenuOpen = true;
 
     const frag = document.createDocumentFragment();
+
+    if (linkUrl || selectedText) {
+      if (linkUrl) {
+        appendCtxItem(frag, "open-link", "↗", "打开链接");
+        appendCtxItem(frag, "copy-link", "⧉", "复制链接地址");
+      }
+      if (selectedText) {
+        appendCtxItem(frag, "copy-selection", "⧉", "复制选中文本");
+      }
+      frag.appendChild(createEl("div", { className: "context-menu-sep" }));
+    }
 
     if (group) {
       appendCtxItem(frag, "start-group", "▶", `一键全启「${group.name}」`);
@@ -271,15 +295,34 @@ async function bootstrap(): Promise<void> {
     contextMenuEl.style.top = `${Math.min(y, maxY)}px`;
   };
 
+  // Prevent clicking inside custom context menu from collapsing active text selection
+  contextMenuEl.addEventListener("mousedown", (ev) => {
+    ev.preventDefault();
+  });
+
   contextMenuEl.addEventListener("click", (ev) => {
     const btn = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-ctx-action]");
     if (!btn) return;
     const action = btn.dataset.ctxAction;
     const targetProject = contextTargetProject;
     const targetGroup = contextTargetGroup;
+    const targetSelectedText = contextSelectedText;
+    const targetLinkUrl = contextTargetLinkUrl;
     closeContextMenu();
 
-    if (action === "refresh") {
+    if (action === "open-link" && targetLinkUrl) {
+      void api.openExternalUrl(targetLinkUrl).catch((err) => {
+        showToast({ kind: "error", title: "打开浏览器失败", message: String(err) });
+      });
+    } else if (action === "copy-link" && targetLinkUrl) {
+      void copyToClipboard(targetLinkUrl).then((ok) => {
+        if (ok) showToast({ kind: "success", title: "已复制链接地址", message: "" }, 1400);
+      });
+    } else if (action === "copy-selection" && targetSelectedText) {
+      void copyToClipboard(targetSelectedText).then((ok) => {
+        if (ok) showToast({ kind: "success", title: "已复制选中文本", message: "" }, 1400);
+      });
+    } else if (action === "refresh") {
       void refreshWorkbench();
     } else if (action === "edit-project" && targetProject) {
       modals.openProjectModal(targetProject);
@@ -311,15 +354,28 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    // Native <dialog> renders in browser #top-layer above custom z-index menus; intercept cleanly
+    if (modalDialogEl.open) {
+      ev.preventDefault();
+      closeContextMenu();
+      return;
+    }
+
     ev.preventDefault();
     closeAddMenu();
+
+    const rawSelection = window.getSelection()?.toString() ?? "";
+    const selectedText = rawSelection.trim().length > 0 ? rawSelection : null;
+    const linkEl = target.closest<HTMLElement>(".log-link[data-url]");
+    const linkUrl = linkEl?.dataset.url ? normalizeExternalUrl(linkEl.dataset.url) : null;
+
     const groupHeader = target.closest<HTMLElement>(".group-header[data-group-id]");
     const group = groupHeader?.dataset.groupId
       ? store.getGroup(groupHeader.dataset.groupId) ?? null
       : null;
     const card = group ? null : target.closest<HTMLElement>(".project-card[data-project-id]");
     const project = card?.dataset.projectId ? store.getProject(card.dataset.projectId) ?? null : null;
-    openContextMenu(ev.clientX, ev.clientY, project, group);
+    openContextMenu(ev.clientX, ev.clientY, project, group, selectedText, linkUrl);
   });
 
   document.addEventListener("mousedown", (ev) => {
@@ -343,50 +399,72 @@ async function bootstrap(): Promise<void> {
     closeContextMenu();
     closeAddMenu();
   });
-  byId("sidebar-list").addEventListener("scroll", closeContextMenu, { passive: true });
+  document.addEventListener(
+    "scroll",
+    () => {
+      closeContextMenu();
+      closeAddMenu();
+    },
+    { capture: true, passive: true }
+  );
 
   // Unified Desktop Keyboard Shortcuts (Spec 6.1)
   window.addEventListener("keydown", (ev) => {
+    if (ev.defaultPrevented) return;
     const target = ev.target as HTMLElement | null;
     const inTerminal = Boolean(target?.closest("#term-xterm-host"));
     const modalOpen = modalDialogEl.open;
     const key = ev.key.toLowerCase();
     const mod = ev.ctrlKey || ev.metaKey;
 
-    if (mod && !ev.altKey && key === "f") {
+    if (mod && !ev.altKey && !ev.shiftKey && key === "f") {
       if (modalOpen) return;
       if (store.uiState.activeTab === "ports") {
         ev.preventDefault();
-        portTable.focusSearch();
+        if (!ev.repeat) portTable.focusSearch();
       } else if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab !== "terminal") {
         ev.preventDefault();
+        if (ev.repeat) return;
         if (store.uiState.consoleSubTab === "git") {
           gitView.focusSearch();
         } else {
           logView.focusSearch();
         }
       }
-    } else if (mod && !ev.altKey && key === "b") {
+    } else if (mod && !ev.altKey && !ev.shiftKey && key === "b") {
       if (modalOpen || inTerminal) return;
       ev.preventDefault();
+      if (ev.repeat) return;
       store.toggleSidebarCollapsed();
-    } else if (mod && !ev.altKey && key === "l") {
+    } else if (mod && !ev.altKey && !ev.shiftKey && key === "l") {
       if (modalOpen || inTerminal) return;
       if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab === "logs") {
         ev.preventDefault();
+        if (ev.repeat) return;
         void logView.clearActiveLogs();
       }
-    } else if (mod && !ev.altKey && key === "r") {
+    } else if (mod && !ev.altKey && !ev.shiftKey && key === "r") {
       if (modalOpen || inTerminal) return;
       ev.preventDefault();
+      if (ev.repeat) return;
       if (store.uiState.activeTab === "workspace") {
         void logView.triggerStartOrRestartActive();
       } else if (store.uiState.activeTab === "ports") {
         void portTable.refresh();
       }
     } else if (ev.key === "Escape") {
+      if (modalOpen) return;
+      const hadMenuOpen = contextMenuOpen || addMenuOpen;
       closeContextMenu();
       closeAddMenu();
+      if (hadMenuOpen) return;
+      if (
+        target instanceof HTMLInputElement &&
+        target.type === "search" &&
+        target.value.length > 0
+      ) {
+        return;
+      }
       gitView.closeCommitDrawer();
     }
   });
@@ -404,9 +482,15 @@ async function bootstrap(): Promise<void> {
       store.updateProjectState(state);
     }),
     api.onWorkspaceConfigChanged(async () => {
+      if (store.consumeSelfConfigEvent()) {
+        return;
+      }
       try {
+        const epochBefore = store.getUiMutationEpoch();
         const snap = await api.getWorkspaceSnapshot();
-        store.hydrate(snap);
+        store.hydrate(snap, {
+          preserveUnsavedUiState: store.getUiMutationEpoch() !== epochBefore,
+        });
       } catch (_) {
         // ignore transient reload errors
       }

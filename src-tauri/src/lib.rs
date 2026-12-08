@@ -15,7 +15,8 @@ use crate::process::log_buffer::LogStreamPayload;
 use crate::process::{ProcessManager, StartResult, StopGroupResult, WorkspaceSnapshot};
 use crate::scanner::ScannedProject;
 use crate::terminal::{
-    TerminalHostStatus, TerminalManager, TerminalSessionInfo, TerminalStreamPayload,
+    TerminalHostStatus, TerminalLaunchRequest, TerminalManager, TerminalSessionInfo,
+    TerminalStreamPayload,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -65,9 +66,21 @@ async fn save_workspace_config(
     mut config: WorkspaceConfig,
 ) -> Result<(), String> {
     config.settings.theme = crate::config::normalize_theme(&config.settings.theme);
-    let groups_changed = state.pm.get_config().await.groups != config.groups;
+    let prev_cfg = state.pm.get_config().await;
+    let groups_changed = prev_cfg.groups != config.groups;
+    let next_project_ids: std::collections::HashSet<&str> =
+        config.projects.iter().map(|p| p.id.as_str()).collect();
+    let removed_project_ids: Vec<String> = prev_cfg
+        .projects
+        .iter()
+        .filter(|p| !next_project_ids.contains(p.id.as_str()))
+        .map(|p| p.id.clone())
+        .collect();
     state.sync_tray_flags(&config);
     state.pm.save_workspace_config(config.clone()).await?;
+    for removed_id in &removed_project_ids {
+        state.terminals.kill_terminal(removed_id);
+    }
     apply_window_theme_now(&app, &config.settings.theme);
     if groups_changed {
         tray::refresh_tray_menu(&app, &config);
@@ -297,14 +310,16 @@ async fn start_or_attach_terminal(
     state
         .terminals
         .start_or_attach_terminal(
-            project_id,
-            cwd,
-            shell,
-            cols,
-            rows,
-            force_restart,
-            extra_paths,
-            project_env,
+            TerminalLaunchRequest {
+                project_id,
+                cwd,
+                shell,
+                cols,
+                rows,
+                force_restart,
+                extra_paths,
+                project_env,
+            },
             on_event,
         )
         .await
@@ -333,6 +348,15 @@ async fn resize_terminal(
     rows: u16,
 ) -> Result<(), String> {
     state.terminals.resize_terminal(&project_id, cols, rows)
+}
+
+#[tauri::command]
+async fn clear_terminal_buffer(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<(), String> {
+    state.terminals.clear_terminal_buffer(&project_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -487,7 +511,7 @@ pub async fn show_or_rebuild_main_window(app: &AppHandle) {
     let theme_id = crate::config::normalize_theme(&state.pm.get_config().await.settings.theme);
     let (native_theme, bg_color) = window_appearance_for_theme(&theme_id);
     let init_theme_script = format!(
-        "document.documentElement.dataset.theme = {:?};",
+        "(function(t){{var a=function(){{if(document.documentElement){{document.documentElement.dataset.theme=t;return true;}}return false;}};if(!a()){{var o=new MutationObserver(function(){{if(a())o.disconnect();}});o.observe(document,{{childList:true}});document.addEventListener('DOMContentLoaded',a,{{once:true}});}}}})({:?});",
         theme_id
     );
 
@@ -574,6 +598,7 @@ fn attach_main_window_events(app: AppHandle, win: &WebviewWindow) {
             state.window_ready_pending.store(false, Ordering::Release);
             state.pending_maximize.store(false, Ordering::Release);
             state.pm.set_window_open(false);
+            state.terminals.detach_subscriber();
         }
         _ => {}
     });
@@ -646,6 +671,7 @@ pub fn run() {
             detach_terminal_stream,
             write_terminal_input,
             resize_terminal,
+            clear_terminal_buffer,
             kill_terminal,
         ])
         .setup(move |app| {

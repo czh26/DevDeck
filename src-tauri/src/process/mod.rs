@@ -1,7 +1,7 @@
 pub mod job_win;
 pub mod log_buffer;
 
-use crate::config::{ConfigStore, ProjectConfig, ProjectGroup, UiState, WorkspaceConfig};
+use crate::config::{AppSettings, ConfigStore, ProjectConfig, ProjectGroup, UiState, WorkspaceConfig};
 use crate::env_win::{
     build_fresh_project_env, resolve_command, resolve_editor_command,
     resolve_editor_command_for_target,
@@ -25,7 +25,7 @@ use crate::process::log_buffer::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
@@ -161,6 +161,7 @@ struct ProjectEntry {
     browser_open_scheduled_ready: bool,
     browser_open_scheduled_settle: bool,
     is_frontend_like: bool,
+    initial_build_completed: bool,
     build_awaiting_completion: bool,
     build_saw_explicit_ready: bool,
     build_100_fallback_armed: bool,
@@ -186,6 +187,7 @@ impl ProjectEntry {
             browser_open_scheduled_ready: false,
             browser_open_scheduled_settle: false,
             is_frontend_like: false,
+            initial_build_completed: false,
             build_awaiting_completion: false,
             build_saw_explicit_ready: false,
             build_100_fallback_armed: false,
@@ -204,7 +206,8 @@ pub struct ProcessManager {
     entries: StdMutex<HashMap<String, ProjectEntry>>,
     active_log_sub: StdMutex<Option<ActiveLogSubscription>>,
     log_flush_notify: Arc<Notify>,
-    group_tokens: StdMutex<HashMap<String, CancellationToken>>,
+    group_tokens: StdMutex<HashMap<String, (u64, CancellationToken)>>,
+    group_token_gen: AtomicU64,
     is_window_open: Arc<AtomicBool>,
     port_poll_notify: Arc<Notify>,
     app_handle: StdMutex<Option<AppHandle>>,
@@ -229,7 +232,7 @@ impl ProcessManager {
             );
         }
 
-        let pm = Arc::new(Self {
+        Arc::new(Self {
             config_store,
             config: RwLock::new(config),
             ui_state: RwLock::new(ui_state),
@@ -238,14 +241,13 @@ impl ProcessManager {
             active_log_sub: StdMutex::new(None),
             log_flush_notify: Arc::new(Notify::new()),
             group_tokens: StdMutex::new(HashMap::new()),
+            group_token_gen: AtomicU64::new(0),
             is_window_open: Arc::new(AtomicBool::new(false)),
             port_poll_notify: Arc::new(Notify::new()),
             app_handle: StdMutex::new(None),
             last_tray_counts: StdMutex::new(None),
             ctrl_c_helper_override: StdMutex::new(None),
-        });
-
-        pm
+        })
     }
 
     pub fn attach_app_handle(self: &Arc<Self>, app: AppHandle) {
@@ -395,6 +397,10 @@ impl ProcessManager {
         let new_ids: HashSet<String> = new_config.projects.iter().map(|p| p.id.clone()).collect();
         let removed_ids: Vec<String> = old_ids.difference(&new_ids).cloned().collect();
 
+        let old_group_ids: HashSet<String> = old_config.groups.iter().map(|g| g.id.clone()).collect();
+        let new_group_ids: HashSet<String> = new_config.groups.iter().map(|g| g.id.clone()).collect();
+        let removed_group_ids: Vec<String> = old_group_ids.difference(&new_group_ids).cloned().collect();
+
         let toggle_autostart =
             if old_config.settings.auto_start_on_boot != new_config.settings.auto_start_on_boot {
                 Some(new_config.settings.auto_start_on_boot)
@@ -415,6 +421,16 @@ impl ProcessManager {
             })
             .await
             .map_err(|e| format!("保存配置任务异常: {}", e))??;
+        }
+
+        // Cancel any in-flight orchestrations for deleted groups
+        if !removed_group_ids.is_empty() {
+            let mut map = self.group_tokens.lock().unwrap();
+            for gid in &removed_group_ids {
+                if let Some((_, tok)) = map.remove(gid) {
+                    tok.cancel();
+                }
+            }
         }
 
         // Gracefully stop any deleted running projects before removing entries
@@ -569,7 +585,10 @@ impl ProcessManager {
         project_id: &str,
         skip_precheck: bool,
     ) -> Result<StartResult, String> {
-        self.start_project_internal(project_id, skip_precheck, false)
+        let (project_cfg, settings) = self.read_project_and_settings(project_id).await?;
+        let op_lock = self.ensure_entry_lock(project_id, &settings);
+        let _guard = op_lock.lock().await;
+        self.start_project_locked(project_id, project_cfg, settings, skip_precheck, false)
             .await
     }
 
@@ -577,33 +596,44 @@ impl ProcessManager {
         self: &Arc<Self>,
         project_id: &str,
     ) -> Result<StartResult, String> {
-        self.stop_project(project_id).await?;
-        // Brief settle wait to make sure OS released listening socket before restart
+        let (initial_cfg, initial_settings) = self.read_project_and_settings(project_id).await?;
+        let op_lock = self.ensure_entry_lock(project_id, &initial_settings);
+        let _guard = op_lock.lock().await;
+
+        self.stop_project_locked(project_id, Some(&initial_cfg), &initial_settings)
+            .await?;
+        // Hold exclusive per-project op_lock across socket-release settle window so concurrent
+        // stop/start/restart commands cannot race into a lock-free gap.
         tokio::time::sleep(Duration::from_millis(120)).await;
-        self.start_project_internal(project_id, false, true).await
+
+        let (latest_cfg, latest_settings) = self.read_project_and_settings(project_id).await?;
+        self.start_project_locked(project_id, latest_cfg, latest_settings, false, true)
+            .await
     }
 
-    async fn start_project_internal(
+    async fn read_project_and_settings(
+        &self,
+        project_id: &str,
+    ) -> Result<(ProjectConfig, AppSettings), String> {
+        let cfg = self.config.read().await;
+        let p = cfg
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+            .ok_or_else(|| format!("未找到项目 {}", project_id))?;
+        Ok((p, cfg.settings.clone()))
+    }
+
+    async fn start_project_locked(
         self: &Arc<Self>,
         project_id: &str,
+        project_cfg: ProjectConfig,
+        settings: AppSettings,
         skip_precheck: bool,
         is_restart: bool,
     ) -> Result<StartResult, String> {
-        let (project_cfg, settings) = {
-            let cfg = self.config.read().await;
-            let p = cfg
-                .projects
-                .iter()
-                .find(|p| p.id == project_id)
-                .cloned()
-                .ok_or_else(|| format!("未找到项目 {}", project_id))?;
-            (p, cfg.settings.clone())
-        };
-
-        let op_lock = self.ensure_entry_lock(project_id, &settings);
-        let _guard = op_lock.lock().await;
-
-        // Check current state under exclusive lock
+        // Check current state under caller's exclusive op_lock
         {
             let entries = self.entries.lock().unwrap();
             if let Some(entry) = entries.get(project_id) {
@@ -682,6 +712,7 @@ impl ProcessManager {
             entry.browser_open_scheduled_ready = false;
             entry.browser_open_scheduled_settle = false;
             entry.is_frontend_like = is_frontend_like;
+            entry.initial_build_completed = false;
             entry.build_awaiting_completion = false;
             entry.build_saw_explicit_ready = false;
             entry.build_100_fallback_armed = false;
@@ -817,6 +848,11 @@ impl ProcessManager {
                 if entry.run_generation == generation
                     && entry.state.status == ProjectStatus::Starting
                     && !entry.build_awaiting_completion
+                    && !entry
+                        .state
+                        .build_progress
+                        .as_ref()
+                        .is_some_and(|b| b.phase == "error")
                 {
                     entry.state.status = ProjectStatus::Running;
                     // If a frontend-like command ran as a pure non-bundler worker without emitting
@@ -921,7 +957,7 @@ impl ProcessManager {
         let pm = Arc::clone(self);
         tokio::spawn(async move {
             // Ensure named pipe server recognizes the already-opened client handle
-            if let Err(_) = pipe.connect().await {
+            if pipe.connect().await.is_err() {
                 // Pipe may already be connected or closed; continue to read
             }
 
@@ -1027,6 +1063,13 @@ impl ProcessManager {
                             entry.build_awaiting_completion = true;
                             entry.build_saw_explicit_ready = false;
                             entry.build_100_fallback_armed = false;
+                            let mut reverted_to_starting = false;
+                            if !entry.initial_build_completed
+                                && entry.state.status == ProjectStatus::Running
+                            {
+                                entry.state.status = ProjectStatus::Starting;
+                                reverted_to_starting = true;
+                            }
                             if !was_building
                                 || entry
                                     .state
@@ -1042,6 +1085,8 @@ impl ProcessManager {
                                     detail: None,
                                 });
                                 state_to_emit = Some(entry.state.clone());
+                            } else if reverted_to_starting {
+                                state_to_emit = Some(entry.state.clone());
                             }
                         }
                         BuildSignal::Progress {
@@ -1051,6 +1096,13 @@ impl ProcessManager {
                         } => {
                             entry.build_awaiting_completion = true;
                             entry.build_saw_explicit_ready = false;
+                            let mut reverted_to_starting = false;
+                            if !entry.initial_build_completed
+                                && entry.state.status == ProjectStatus::Running
+                            {
+                                entry.state.status = ProjectStatus::Starting;
+                                reverted_to_starting = true;
+                            }
 
                             // Hold visual fill at 99% on raw 100% progress tick until `DONE` / fallback
                             // confirms compilation actually succeeded without errors.
@@ -1063,14 +1115,15 @@ impl ProcessManager {
                             };
 
                             let changed = entry.state.build_progress.as_ref() != Some(&next_prog);
-                            if changed {
+                            if changed || reverted_to_starting {
                                 let now = Instant::now();
-                                let should_emit = entry
-                                    .build_last_progress_emit
-                                    .map(|prev| {
-                                        now.duration_since(prev) >= Duration::from_millis(70)
-                                    })
-                                    .unwrap_or(true)
+                                let should_emit = reverted_to_starting
+                                    || entry
+                                        .build_last_progress_emit
+                                        .map(|prev| {
+                                            now.duration_since(prev) >= Duration::from_millis(70)
+                                        })
+                                        .unwrap_or(true)
                                     || display_pct == 99
                                     || entry
                                         .state
@@ -1091,6 +1144,7 @@ impl ProcessManager {
                             }
                         }
                         BuildSignal::Completed { detail } => {
+                            entry.initial_build_completed = true;
                             entry.build_awaiting_completion = false;
                             entry.build_saw_explicit_ready = true;
                             entry.build_100_fallback_armed = false;
@@ -1150,17 +1204,24 @@ impl ProcessManager {
                             entry.state.primary_port = entry.log_detected_port;
                         }
                     }
+                    let has_build_error = entry
+                        .state
+                        .build_progress
+                        .as_ref()
+                        .is_some_and(|b| b.phase == "error");
                     if entry.state.status == ProjectStatus::Starting
                         && !entry.build_awaiting_completion
+                        && !has_build_error
                         && (!entry.is_frontend_like || entry.build_saw_explicit_ready)
                     {
                         entry.state.status = ProjectStatus::Running;
                     }
 
-                    // Only open browser when build is NOT actively compiling!
+                    // Only open browser when build is NOT actively compiling and NOT in error state!
                     if entry.allow_auto_open_this_run
                         && !entry.browser_opened_this_run
                         && !entry.build_awaiting_completion
+                        && !has_build_error
                     {
                         if entry.build_saw_explicit_ready {
                             if !entry.browser_open_scheduled_ready {
@@ -1253,6 +1314,7 @@ impl ProcessManager {
                 {
                     return;
                 }
+                entry.initial_build_completed = true;
                 entry.build_awaiting_completion = false;
                 entry.build_saw_explicit_ready = true;
                 entry.build_100_fallback_armed = false;
@@ -1544,7 +1606,16 @@ impl ProcessManager {
 
         let op_lock = self.ensure_entry_lock(project_id, &settings);
         let _guard = op_lock.lock().await;
+        self.stop_project_locked(project_id, project_cfg.as_ref(), &settings)
+            .await
+    }
 
+    async fn stop_project_locked(
+        self: &Arc<Self>,
+        project_id: &str,
+        project_cfg: Option<&ProjectConfig>,
+        settings: &AppSettings,
+    ) -> Result<(), String> {
         let (job, zero_notify, zero_reached, stopping_state) = {
             let mut entries = self.entries.lock().unwrap();
             let Some(entry) = entries.get_mut(project_id) else {
@@ -1576,7 +1647,7 @@ impl ProcessManager {
         self.push_system_log(project_id, "■ 正在优雅停止服务进程树...".into());
 
         // Tier 1: Execute structured custom `stopCommand` if configured (e.g., `docker compose stop`)
-        if let Some(ref cfg) = project_cfg {
+        if let Some(cfg) = project_cfg {
             if let Some(ref stop_cmd) = cfg.stop_command {
                 self.run_custom_stop_command(project_id, cfg, stop_cmd, settings.inject_fullstack_env)
                     .await;
@@ -1765,10 +1836,11 @@ impl ProcessManager {
                 .ok_or_else(|| format!("未找到分组 {}", group_id))?
         };
 
+        let token_id = self.group_token_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let token = CancellationToken::new();
         {
             let mut map = self.group_tokens.lock().unwrap();
-            if let Some(old) = map.insert(group_id.to_string(), token.clone()) {
+            if let Some((_, old)) = map.insert(group_id.to_string(), (token_id, token.clone())) {
                 old.cancel();
             }
         }
@@ -1806,7 +1878,7 @@ impl ProcessManager {
                 continue;
             }
 
-            match self.start_project_internal(pid, false, false).await {
+            match self.start_project(pid, false).await {
                 Ok(StartResult::Conflict { conflict, .. }) => {
                     self.emit_toast(
                         "warn",
@@ -1827,10 +1899,10 @@ impl ProcessManager {
             }
         }
 
-        // Remove our token if still current
+        // Remove our token unconditionally if it is still the active generation for this group
         {
             let mut map = self.group_tokens.lock().unwrap();
-            if map.get(group_id).map(|t| t.is_cancelled()).unwrap_or(false) {
+            if map.get(group_id).is_some_and(|(id, _)| *id == token_id) {
                 map.remove(group_id);
             }
         }
@@ -1841,7 +1913,7 @@ impl ProcessManager {
     /// Reverse-order graceful group stop with multi-group shared-service protection.
     pub async fn stop_group(self: &Arc<Self>, group_id: &str) -> Result<StopGroupResult, String> {
         // Cancel any in-flight start_group orchestration for this group
-        if let Some(tok) = self.group_tokens.lock().unwrap().remove(group_id) {
+        if let Some((_, tok)) = self.group_tokens.lock().unwrap().remove(group_id) {
             tok.cancel();
         }
 
@@ -1951,7 +2023,7 @@ impl ProcessManager {
         // Cancel all running group orchestrations
         {
             let mut map = self.group_tokens.lock().unwrap();
-            for (_, tok) in map.drain() {
+            for (_, (_, tok)) in map.drain() {
                 tok.cancel();
             }
         }
@@ -2109,9 +2181,15 @@ impl ProcessManager {
                 entry.state.port_shifted = port_shifted;
                 changed = true;
             }
+            let has_build_error = entry
+                .state
+                .build_progress
+                .as_ref()
+                .is_some_and(|b| b.phase == "error");
             if entry.state.status == ProjectStatus::Starting
                 && effective_primary.is_some()
                 && !entry.build_awaiting_completion
+                && !has_build_error
                 && (!entry.is_frontend_like || entry.build_saw_explicit_ready)
             {
                 entry.state.status = ProjectStatus::Running;
@@ -2119,10 +2197,11 @@ impl ProcessManager {
             }
 
             // Never open the browser prematurely when a bundler (e.g. webpack-dev-server) binds
-            // its TCP port BEFORE finishing compilation!
+            // its TCP port BEFORE finishing compilation, nor repeatedly spawn timers on build error!
             if entry.allow_auto_open_this_run
                 && !entry.browser_opened_this_run
                 && !entry.build_awaiting_completion
+                && !has_build_error
                 && access_url.is_some()
             {
                 if entry.build_saw_explicit_ready {
@@ -2433,6 +2512,11 @@ impl ProcessManager {
             .map(|e| e.browser_opened_this_run)
             .unwrap_or(false)
     }
+
+    /// Helper for integration tests to verify `group_tokens` leaves zero leaked tokens after orchestration.
+    pub fn active_group_token_count(&self) -> usize {
+        self.group_tokens.lock().unwrap().len()
+    }
 }
 
 /// Heuristic check for frontend dev-server / bundler launch commands so the startup progress bar
@@ -2478,6 +2562,13 @@ fn is_likely_frontend_dev_command(cfg: &ProjectConfig) -> bool {
             || joined.contains("nuxt")
             || joined.contains("storybook")
         {
+            return true;
+        }
+    }
+
+    if cmd_stem == "node" {
+        let joined = cfg.args.join(" ").to_ascii_lowercase();
+        if DIRECT_BUNDLERS.iter().any(|&b| joined.contains(b)) {
             return true;
         }
     }

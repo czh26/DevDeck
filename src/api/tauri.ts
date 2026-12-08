@@ -442,6 +442,9 @@ export const api = {
   resizeTerminal: (projectId: string, cols: number, rows: number) =>
     invoke<void>("resize_terminal", { projectId, cols, rows }),
 
+  clearTerminalBuffer: (projectId: string) =>
+    invoke<void>("clear_terminal_buffer", { projectId }),
+
   killTerminal: (projectId: string) =>
     invoke<void>("kill_terminal", { projectId }),
 

@@ -83,7 +83,8 @@ export class LogView {
   private initialSnapshotWaiters: Array<() => void> = [];
   private readyHideTimerId: number | null = null;
   private dismissedReadyKeys = new Map<string, string>();
-  private rawLinesMeta: Array<{ seq: number; level: string; text: string }> = [];
+  private rawLinesMeta: Array<{ seq: number; stream: string; level: string; text: string }> = [];
+  private pendingProjectOps = new Set<string>();
   private ctrlPressed = false;
   private linkMouseDown: { x: number; y: number; linkEl: HTMLElement } | null = null;
 
@@ -130,41 +131,64 @@ export class LogView {
     });
   }
 
+  private async runProjectLifecycleOp(
+    projectId: string,
+    op: () => Promise<void>
+  ): Promise<void> {
+    if (this.pendingProjectOps.has(projectId)) return;
+    this.pendingProjectOps.add(projectId);
+    this.renderHeader();
+    try {
+      await op();
+    } finally {
+      this.pendingProjectOps.delete(projectId);
+      if (store.uiState.activeProjectId === projectId) {
+        this.renderHeader();
+      }
+    }
+  }
+
   private bindControls(): void {
     this.startBtn.addEventListener("click", async () => {
       const p = store.getActiveProject();
       if (!p) return;
-      try {
-        const res = await api.startProject(p.id, false);
-        if (res.outcome === "conflict") {
-          store.updateProjectState(res.state);
+      await this.runProjectLifecycleOp(p.id, async () => {
+        try {
+          const res = await api.startProject(p.id, false);
+          if (res.outcome === "conflict") {
+            store.updateProjectState(res.state);
+          }
+        } catch (err) {
+          showToast({ kind: "error", title: "启动失败", message: String(err) });
         }
-      } catch (err) {
-        showToast({ kind: "error", title: "启动失败", message: String(err) });
-      }
+      });
     });
 
     this.restartBtn.addEventListener("click", async () => {
       const p = store.getActiveProject();
       if (!p) return;
-      try {
-        const res = await api.restartProject(p.id);
-        if (res.outcome === "conflict") {
-          store.updateProjectState(res.state);
+      await this.runProjectLifecycleOp(p.id, async () => {
+        try {
+          const res = await api.restartProject(p.id);
+          if (res.outcome === "conflict") {
+            store.updateProjectState(res.state);
+          }
+        } catch (err) {
+          showToast({ kind: "error", title: "重启失败", message: String(err) });
         }
-      } catch (err) {
-        showToast({ kind: "error", title: "重启失败", message: String(err) });
-      }
+      });
     });
 
     this.stopBtn.addEventListener("click", async () => {
       const p = store.getActiveProject();
       if (!p) return;
-      try {
-        await api.stopProject(p.id);
-      } catch (err) {
-        showToast({ kind: "error", title: "停止失败", message: String(err) });
-      }
+      await this.runProjectLifecycleOp(p.id, async () => {
+        try {
+          await api.stopProject(p.id);
+        } catch (err) {
+          showToast({ kind: "error", title: "停止失败", message: String(err) });
+        }
+      });
     });
 
     this.editorBtn.addEventListener("click", async () => {
@@ -348,21 +372,25 @@ export class LogView {
     if (!p) return;
     const st = store.getState(p.id);
     if (st.status === "stopping") return;
-    try {
-      const res =
-        st.status === "running" || st.status === "starting"
+    await this.runProjectLifecycleOp(p.id, async () => {
+      const latest = store.getState(p.id);
+      if (latest.status === "stopping") return;
+      const shouldRestart = latest.status === "running" || latest.status === "starting";
+      try {
+        const res = shouldRestart
           ? await api.restartProject(p.id)
           : await api.startProject(p.id, false);
-      if (res.outcome === "conflict") {
-        store.updateProjectState(res.state);
+        if (res.outcome === "conflict") {
+          store.updateProjectState(res.state);
+        }
+      } catch (err) {
+        showToast({
+          kind: "error",
+          title: shouldRestart ? "重启失败" : "启动失败",
+          message: String(err),
+        });
       }
-    } catch (err) {
-      showToast({
-        kind: "error",
-        title: st.status === "running" || st.status === "starting" ? "重启失败" : "启动失败",
-        message: String(err),
-      });
-    }
+    });
   }
 
   tickUptime(): void {
@@ -487,15 +515,17 @@ export class LogView {
     }
 
     // Strict Single-Prominent-Button Budget (Start <-> Stop toggle on rightmost CTA)
+    const isPendingOp = this.pendingProjectOps.has(project.id);
     const isActive = state.status === "running" || state.status === "starting";
     const isStopping = state.status === "stopping";
     this.startBtn.classList.toggle("is-hidden", isActive || isStopping);
+    this.startBtn.disabled = isPendingOp;
     this.stopBtn.classList.toggle("is-hidden", !isActive && !isStopping);
-    this.stopBtn.disabled = isStopping;
+    this.stopBtn.disabled = isStopping || isPendingOp;
     this.stopBtnLabelEl.textContent = isStopping ? "停止中..." : "停止";
     this.stopBtn.title = isStopping ? "正在停止服务..." : "优雅停止服务";
     this.restartBtn.classList.toggle("is-hidden", !isActive);
-    this.restartBtn.disabled = isStopping;
+    this.restartBtn.disabled = isStopping || isPendingOp;
 
     this.renderBuildProgress(project, state);
     this.renderConflictBar(project, state);
@@ -795,6 +825,7 @@ export class LogView {
     // Store complete metadata array immediately (<0.2ms) so error stack export is instant
     this.rawLinesMeta = lines.map((l) => ({
       seq: l.seq,
+      stream: l.stream,
       level: l.level,
       text: l.text,
     }));
@@ -925,7 +956,12 @@ export class LogView {
     const frag = document.createDocumentFragment();
     for (const line of lines) {
       frag.appendChild(this.buildLineNode(line));
-      this.rawLinesMeta.push({ seq: line.seq, level: line.level, text: line.text });
+      this.rawLinesMeta.push({
+        seq: line.seq,
+        stream: line.stream,
+        level: line.level,
+        text: line.text,
+      });
     }
     this.viewportEl.appendChild(frag);
     this.syncLogEmptyGuide();
@@ -952,6 +988,7 @@ export class LogView {
       if (this.rawLinesMeta.length > 0) {
         this.rawLinesMeta[this.rawLinesMeta.length - 1] = {
           seq: line.seq,
+          stream: line.stream,
           level: line.level,
           text: line.text,
         };
@@ -1119,6 +1156,30 @@ export class LogView {
     let startIdx = endIdx;
     while (startIdx > 0 && this.rawLinesMeta[startIdx - 1].level === "error") {
       startIdx -= 1;
+    }
+
+    // If the trailing error is a system exit line (e.g. `✖ 进程异常退出`) separated from the
+    // actual stderr/stdout stack trace by runtime footer lines (such as `Node.js v20.x.x`),
+    // include the preceding error stack from the same run so stack context is never lost.
+    if (startIdx === endIdx && this.rawLinesMeta[endIdx].stream === "system") {
+      const lookbehindLimit = Math.max(0, endIdx - 6);
+      let prevErrEnd = -1;
+      for (let j = endIdx - 1; j >= lookbehindLimit; j--) {
+        const item = this.rawLinesMeta[j];
+        if (item.stream === "system" && item.text.startsWith("▶")) {
+          break;
+        }
+        if (item.level === "error") {
+          prevErrEnd = j;
+          break;
+        }
+      }
+      if (prevErrEnd >= 0) {
+        startIdx = prevErrEnd;
+        while (startIdx > 0 && this.rawLinesMeta[startIdx - 1].level === "error") {
+          startIdx -= 1;
+        }
+      }
     }
 
     const block = this.rawLinesMeta

@@ -12,7 +12,8 @@
 pub mod conpty_win;
 
 use crate::terminal::conpty_win::{
-    is_current_process_elevated, list_available_shells, ConPtySession, ShellInfo,
+    is_current_process_elevated, list_available_shells, ConPtySession, ConPtySpawnOptions,
+    ShellInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -36,6 +37,18 @@ pub struct TerminalHostStatus {
     /// Active running session project IDs.
     pub active_session_ids: Vec<String>,
     pub available_shells: Vec<ShellInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TerminalLaunchRequest {
+    pub project_id: String,
+    pub cwd: PathBuf,
+    pub shell: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub force_restart: bool,
+    pub extra_paths: Vec<String>,
+    pub project_env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +250,10 @@ impl SessionBuffer {
         buf.extend_from_slice(a);
         buf.extend_from_slice(b);
         String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn clear_replay(&mut self) {
+        self.replay.clear();
     }
 }
 
@@ -466,33 +483,32 @@ impl TerminalManager {
         Ok(client)
     }
 
-    /// Start (or attach to an already-running) Administrator terminal for `project_id`.
+    /// Start (or attach to an already-running) Administrator terminal for `req.project_id`.
     pub async fn start_or_attach_terminal(
         self: &Arc<Self>,
-        project_id: String,
-        cwd: PathBuf,
-        shell: String,
-        cols: u16,
-        rows: u16,
-        force_restart: bool,
-        extra_paths: Vec<String>,
-        project_env: BTreeMap<String, String>,
+        req: TerminalLaunchRequest,
         on_event: Channel<TerminalStreamPayload>,
     ) -> Result<TerminalSessionInfo, String> {
-        if !cwd.is_dir() {
-            return Err(format!("项目目录不存在: {}", cwd.display()));
+        if !req.cwd.is_dir() {
+            return Err(format!("项目目录不存在: {}", req.cwd.display()));
         }
 
         // First guarantee an elevated Admin host exists (single UAC consent if needed)
         self.ensure_elevated_host().await?;
 
+        let project_id = req.project_id.clone();
+        let shell = req.shell.clone();
+        let cols = req.cols;
+        let rows = req.rows;
+        let force_restart = req.force_restart;
+
         // Check if an existing running session with the same shell can be reattached seamlessly
         let should_spawn = {
             let sessions = self.sessions.lock().unwrap();
-            match sessions.get(&project_id) {
-                Some(buf) if !force_restart && buf.running && buf.shell == shell => false,
-                _ => true,
-            }
+            !matches!(
+                sessions.get(&project_id),
+                Some(buf) if !force_restart && buf.running && buf.shell == shell
+            )
         };
 
         if should_spawn {
@@ -510,16 +526,7 @@ impl TerminalManager {
                 });
             }
 
-            let spawn_res = self.spawn_on_host(
-                &project_id,
-                gen,
-                cwd,
-                shell.clone(),
-                cols,
-                rows,
-                extra_paths,
-                project_env,
-            );
+            let spawn_res = self.spawn_on_host(gen, &req);
             if let Err(err) = spawn_res {
                 let mut sessions = self.sessions.lock().unwrap();
                 if let Some(buf) = sessions.get_mut(&project_id) {
@@ -586,31 +593,34 @@ impl TerminalManager {
         *sub = None;
     }
 
+    pub fn clear_terminal_buffer(&self, project_id: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(buf) = sessions.get_mut(project_id) {
+            buf.clear_replay();
+        }
+    }
+
     fn spawn_on_host(
         self: &Arc<Self>,
-        project_id: &str,
         generation: u64,
-        cwd: PathBuf,
-        shell: String,
-        cols: u16,
-        rows: u16,
-        extra_paths: Vec<String>,
-        project_env: BTreeMap<String, String>,
+        req: &TerminalLaunchRequest,
     ) -> Result<(), String> {
         let guard = self.host.lock().unwrap();
         match guard.as_ref() {
             Some(BackendHost::DirectLocal(local_map)) => {
                 let tm_out = Arc::downgrade(self);
                 let tm_exit = Arc::downgrade(self);
-                let sid_out = project_id.to_string();
-                let sid_exit = project_id.to_string();
+                let sid_out = req.project_id.clone();
+                let sid_exit = req.project_id.clone();
                 let session = ConPtySession::spawn(
-                    &cwd,
-                    &shell,
-                    cols,
-                    rows,
-                    &extra_paths,
-                    &project_env,
+                    ConPtySpawnOptions {
+                        cwd: &req.cwd,
+                        shell: &req.shell,
+                        cols: req.cols,
+                        rows: req.rows,
+                        extra_paths: &req.extra_paths,
+                        project_env: &req.project_env,
+                    },
                     move |bytes| {
                         if let Some(tm) = tm_out.upgrade() {
                             tm.on_session_output(&sid_out, Some(generation), bytes);
@@ -625,19 +635,19 @@ impl TerminalManager {
                 local_map
                     .lock()
                     .unwrap()
-                    .insert(project_id.to_string(), session);
+                    .insert(req.project_id.clone(), session);
                 Ok(())
             }
             Some(BackendHost::ElevatedBridge(client)) => {
                 let cmd = HostCommand::Spawn {
-                    session_id: project_id.to_string(),
+                    session_id: req.project_id.clone(),
                     generation,
-                    cwd: cwd.to_string_lossy().to_string(),
-                    shell,
-                    cols,
-                    rows,
-                    extra_paths,
-                    env: project_env,
+                    cwd: req.cwd.to_string_lossy().to_string(),
+                    shell: req.shell.clone(),
+                    cols: req.cols,
+                    rows: req.rows,
+                    extra_paths: req.extra_paths.clone(),
+                    env: req.project_env.clone(),
                 };
                 let frame = encode_control_frame(&cmd)?;
                 client.send_frame(&frame)
@@ -970,12 +980,14 @@ pub fn run_internal_admin_pty_if_requested() -> Option<i32> {
                         let sessions_exit = Arc::clone(&sessions);
 
                         match ConPtySession::spawn(
-                            std::path::Path::new(&cwd),
-                            &shell,
-                            cols,
-                            rows,
-                            &extra_paths,
-                            &env,
+                            ConPtySpawnOptions {
+                                cwd: std::path::Path::new(&cwd),
+                                shell: &shell,
+                                cols,
+                                rows,
+                                extra_paths: &extra_paths,
+                                project_env: &env,
+                            },
                             move |bytes| {
                                 let frame = encode_raw_frame(&sid_out, bytes);
                                 let guard = writer_out.lock().unwrap();
@@ -1087,12 +1099,14 @@ mod tests {
         let exit_clone = Arc::clone(&exited);
 
         let sess = ConPtySession::spawn(
-            tmp.path(),
-            "cmd",
-            100,
-            30,
-            &[],
-            &BTreeMap::new(),
+            ConPtySpawnOptions {
+                cwd: tmp.path(),
+                shell: "cmd",
+                cols: 100,
+                rows: 30,
+                extra_paths: &[],
+                project_env: &BTreeMap::new(),
+            },
             move |bytes| {
                 out_clone
                     .lock()
@@ -1129,5 +1143,16 @@ mod tests {
             exited.load(Ordering::Acquire),
             "Expected ConPTY natural exit callback after `exit` command"
         );
+    }
+
+    #[test]
+    fn clear_replay_empties_session_buffer_while_preserving_utf8_stream_continuity() {
+        let mut buf = SessionBuffer::new("powershell".into(), 1);
+        buf.push_bytes("PS D:\\work> npm test\r\nall good\r\n".as_bytes());
+        assert!(buf.snapshot_text().contains("npm test"));
+        buf.clear_replay();
+        assert_eq!(buf.snapshot_text(), "");
+        buf.push_bytes("PS D:\\work> ".as_bytes());
+        assert_eq!(buf.snapshot_text(), "PS D:\\work> ");
     }
 }

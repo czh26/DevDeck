@@ -27,25 +27,94 @@ import {
 export class ModalManager {
   private dialog = byId<HTMLDialogElement>("modal-dialog");
   private onDialogCloseCleanup: (() => void) | null = null;
+  private onCancelOverride: (() => void) | null = null;
+  private backdropPointerDown = false;
+  private closeLocked = false;
 
   constructor() {
+    this.dialog.addEventListener("mousedown", (ev) => {
+      this.backdropPointerDown = ev.target === this.dialog && ev.button === 0;
+    });
     this.dialog.addEventListener("click", (ev) => {
-      if (ev.target === this.dialog) {
-        this.close();
+      const hitBackdrop = this.backdropPointerDown && ev.target === this.dialog;
+      this.backdropPointerDown = false;
+      if (hitBackdrop) {
+        this.requestCancel();
+      }
+    });
+    this.dialog.addEventListener(
+      "keydown",
+      (ev) => {
+        if (ev.key === "Escape") {
+          if (this.closeLocked) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
+          }
+          if (this.onCancelOverride) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const back = this.onCancelOverride;
+            this.onCancelOverride = null;
+            back();
+          }
+        }
+      },
+      { capture: true }
+    );
+    this.dialog.addEventListener("cancel", (ev) => {
+      if (this.closeLocked) {
+        ev.preventDefault();
+        return;
+      }
+      if (this.onCancelOverride) {
+        ev.preventDefault();
+        const back = this.onCancelOverride;
+        this.onCancelOverride = null;
+        back();
       }
     });
     this.dialog.addEventListener("close", () => {
+      this.backdropPointerDown = false;
+      this.closeLocked = false;
+      this.onCancelOverride = null;
       const cleanup = this.onDialogCloseCleanup;
       this.onDialogCloseCleanup = null;
       cleanup?.();
     });
   }
 
+  requestCancel(): void {
+    if (this.closeLocked) return;
+    if (this.onCancelOverride) {
+      const back = this.onCancelOverride;
+      this.onCancelOverride = null;
+      back();
+      return;
+    }
+    this.close();
+  }
+
   close(): void {
+    if (this.closeLocked) return;
+    this.onCancelOverride = null;
     if (this.dialog.open) this.dialog.close();
   }
 
+  private presentModal(shell: HTMLElement, focusTarget?: HTMLElement | null): void {
+    this.backdropPointerDown = false;
+    this.dialog.replaceChildren(shell);
+    if (!this.dialog.open) {
+      this.dialog.showModal();
+    }
+    if (focusTarget) {
+      focusTarget.focus();
+    }
+  }
+
   private resetCloseCleanup(next: (() => void) | null = null): void {
+    this.onCancelOverride = null;
+    this.closeLocked = false;
     const prev = this.onDialogCloseCleanup;
     this.onDialogCloseCleanup = null;
     prev?.();
@@ -295,7 +364,14 @@ export class ModalManager {
         attrs: { type: "button" },
       });
       delBtn.addEventListener("click", () => {
-        this.openDeleteProjectConfirm(initial);
+        const savedScrollTop = body.scrollTop;
+        this.openDeleteProjectConfirm(initial, {
+          onBack: () => {
+            this.onCancelOverride = null;
+            this.presentModal(shell, delBtn);
+            body.scrollTop = savedScrollTop;
+          },
+        });
       });
       footerLeft.appendChild(delBtn);
     }
@@ -382,19 +458,25 @@ export class ModalManager {
         }
       }
 
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
       try {
         await store.saveConfig(nextCfg);
         store.setActiveProject(nextProject.id);
+        if (!isEdit) {
+          store.setActiveTab("workspace");
+        }
         this.close();
         showToast({ kind: "success", title: isEdit ? "配置已保存" : "项目已添加", message: name }, 2400);
       } catch (err) {
         showToast({ kind: "error", title: "保存配置失败", message: String(err) });
+      } finally {
+        saveBtn.disabled = false;
       }
     });
 
     shell.append(header, body, footer);
-    this.dialog.replaceChildren(shell);
-    this.dialog.showModal();
+    this.presentModal(shell);
   }
 
   openGroupModal(existing?: ProjectGroup): void {
@@ -528,10 +610,27 @@ export class ModalManager {
         attrs: { type: "button" },
       });
       delBtn.addEventListener("click", async () => {
-        const nextCfg = structuredCloneSafe(store.config);
-        nextCfg.groups = nextCfg.groups.filter((g) => g.id !== initial.id);
-        await store.saveConfig(nextCfg);
-        this.close();
+        if (delBtn.disabled) return;
+        delBtn.disabled = true;
+        saveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        closeBtn.disabled = true;
+        this.closeLocked = true;
+        try {
+          const nextCfg = structuredCloneSafe(store.config);
+          nextCfg.groups = nextCfg.groups.filter((g) => g.id !== initial.id);
+          await store.saveConfig(nextCfg);
+          this.closeLocked = false;
+          this.close();
+          showToast({ kind: "info", title: "已删除分组", message: initial.name }, 2200);
+        } catch (err) {
+          this.closeLocked = false;
+          delBtn.disabled = false;
+          saveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          closeBtn.disabled = false;
+          showToast({ kind: "error", title: "删除分组失败", message: String(err) });
+        }
       });
       footerLeft.appendChild(delBtn);
     }
@@ -567,18 +666,21 @@ export class ModalManager {
       if (idx >= 0) nextCfg.groups[idx] = nextGroup;
       else nextCfg.groups.push(nextGroup);
 
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
       try {
         await store.saveConfig(nextCfg);
         this.close();
         showToast({ kind: "success", title: "分组已保存", message: name }, 2200);
       } catch (err) {
         showToast({ kind: "error", title: "保存分组失败", message: String(err) });
+      } finally {
+        saveBtn.disabled = false;
       }
     });
 
     shell.append(header, body, footer);
-    this.dialog.replaceChildren(shell);
-    this.dialog.showModal();
+    this.presentModal(shell, nameInput);
   }
 
   openSettingsModal(): void {
@@ -964,6 +1066,8 @@ export class ModalManager {
 
       const nextCfg = structuredCloneSafe(store.config);
       nextCfg.settings = nextSettings;
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
       try {
         await store.saveConfig(nextCfg);
         committed = true;
@@ -971,16 +1075,22 @@ export class ModalManager {
         showToast({ kind: "success", title: "设置已生效", message: "" }, 2200);
       } catch (err) {
         showToast({ kind: "error", title: "保存设置失败", message: String(err) });
+      } finally {
+        saveBtn.disabled = false;
       }
     });
 
     shell.append(header, body, footer);
-    this.dialog.replaceChildren(shell);
-    this.dialog.showModal();
+    this.presentModal(shell);
   }
 
-  openDeleteProjectConfirm(project: ProjectConfig): void {
-    this.resetCloseCleanup();
+  openDeleteProjectConfirm(project: ProjectConfig, opts?: { onBack?: () => void }): void {
+    if (!opts?.onBack) {
+      this.resetCloseCleanup();
+    }
+    this.closeLocked = false;
+    this.onCancelOverride = opts?.onBack ?? null;
+
     const state = store.getState(project.id);
     const isRunning = state.status === "running" || state.status === "starting";
 
@@ -993,9 +1103,9 @@ export class ModalManager {
     const closeBtn = createEl("button", {
       className: "btn btn-ghost btn-icon",
       text: "✕",
-      attrs: { type: "button", title: "关闭" },
+      attrs: { type: "button", title: opts?.onBack ? "返回编辑表单" : "关闭" },
     });
-    closeBtn.addEventListener("click", () => this.close());
+    closeBtn.addEventListener("click", () => this.requestCancel());
     header.appendChild(closeBtn);
 
     const body = createEl("div", { className: "modal-body" });
@@ -1039,7 +1149,7 @@ export class ModalManager {
       text: "取消",
       attrs: { type: "button" },
     });
-    cancelBtn.addEventListener("click", () => this.close());
+    cancelBtn.addEventListener("click", () => this.requestCancel());
 
     const confirmBtn = createEl("button", {
       className: "btn btn-danger",
@@ -1047,7 +1157,11 @@ export class ModalManager {
       attrs: { type: "button" },
     });
     confirmBtn.addEventListener("click", async () => {
+      if (confirmBtn.disabled) return;
+      this.closeLocked = true;
       confirmBtn.disabled = true;
+      cancelBtn.disabled = true;
+      closeBtn.disabled = true;
       confirmBtn.textContent = isRunning ? "正在停止并移除..." : "正在移除...";
       try {
         if (isRunning) {
@@ -1061,6 +1175,7 @@ export class ModalManager {
           g.projectIds = g.projectIds.filter((id) => id !== project.id);
         }
         await store.saveConfig(nextCfg);
+        this.closeLocked = false;
         this.close();
         showToast(
           {
@@ -1071,7 +1186,10 @@ export class ModalManager {
           2800
         );
       } catch (err) {
+        this.closeLocked = false;
         confirmBtn.disabled = false;
+        cancelBtn.disabled = false;
+        closeBtn.disabled = false;
         confirmBtn.textContent = "确认仅从列表删除";
         showToast({ kind: "error", title: "删除失败", message: String(err) });
       }
@@ -1081,8 +1199,7 @@ export class ModalManager {
     footer.appendChild(footerRight);
 
     shell.append(header, body, footer);
-    this.dialog.replaceChildren(shell);
-    this.dialog.showModal();
+    this.presentModal(shell, cancelBtn);
   }
 }
 

@@ -6,6 +6,7 @@ import {
   type GitFileKind,
   type GitSnapshot,
   type GitSummary,
+  type ProjectConfig,
 } from "../api/tauri";
 import { store } from "../store";
 import { byId, copyToClipboard, createEl, showToast } from "../utils/dom";
@@ -245,6 +246,11 @@ function collectFolderKeys(nodes: GitTreeNode[], out: Set<string>): void {
   }
 }
 
+function getProjectGitContextKey(proj: ProjectConfig | undefined): string {
+  if (!proj) return "";
+  return `${proj.id}\0${proj.cwd}\0${proj.extraPaths.join(";")}\0${JSON.stringify(proj.env)}`;
+}
+
 export class GitView {
   private gitPillEl = byId<HTMLButtonElement>("detail-git-pill");
   private subtabsEl = byId("console-subtabs");
@@ -276,6 +282,7 @@ export class GitView {
   private drawerListEl = byId("git-drawer-list");
 
   private currentProjectId: string | null = null;
+  private currentProjectContextKey = "";
   private currentSummary: GitSummary | null = null;
   private currentSnapshot: GitSnapshot | null = null;
   private lastFingerprint: string | null = null;
@@ -296,6 +303,24 @@ export class GitView {
 
     store.onSelection(() => {
       this.handleProjectSelectionChanged();
+    });
+    store.onConfig(() => {
+      const active = store.getActiveProject();
+      const nextKey = getProjectGitContextKey(active);
+      if (nextKey === this.currentProjectContextKey) return;
+      this.currentProjectContextKey = nextKey;
+      this.currentSummary = null;
+      this.currentSnapshot = null;
+      this.lastFingerprint = null;
+      this.closeCommitDrawer();
+      this.renderHeaderGitPill(null);
+      this.syncPollingLifecycle();
+      if (active) {
+        if (store.uiState.consoleSubTab === "git") {
+          this.renderLoadingState();
+        }
+        this.scheduleRefresh(false);
+      }
     });
     store.onTab(() => {
       this.syncPollingLifecycle();
@@ -453,6 +478,7 @@ export class GitView {
     const nextId = store.uiState.activeProjectId;
     const changed = nextId !== this.currentProjectId;
     this.currentProjectId = nextId;
+    this.currentProjectContextKey = getProjectGitContextKey(store.getActiveProject());
 
     this.renderSubTabChrome();
     this.syncControlButtons();

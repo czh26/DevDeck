@@ -200,22 +200,22 @@ const DARK_ANSI_16 = {
 } as const;
 
 const LIGHT_ANSI_16 = {
-  black: "#4b5563",
+  black: "#1f2937",
   red: "#be123c",
   green: "#15803d",
   yellow: "#b45309",
   blue: "#1d4ed8",
   magenta: "#7e22ce",
   cyan: "#0e7490",
-  white: "#1f2937",
-  brightBlack: "#6b7280",
-  brightRed: "#e11d48",
-  brightGreen: "#16a34a",
-  brightYellow: "#d97706",
+  white: "#e2e8f0",
+  brightBlack: "#5c6470",
+  brightRed: "#be123c",
+  brightGreen: "#15803d",
+  brightYellow: "#b45309",
   brightBlue: "#2563eb",
-  brightMagenta: "#9333ea",
-  brightCyan: "#0891b2",
-  brightWhite: "#111827",
+  brightMagenta: "#7e22ce",
+  brightCyan: "#0e7490",
+  brightWhite: "#f8fafc",
 } as const;
 
 const XTERM_SELECTION_BY_THEME: Record<
