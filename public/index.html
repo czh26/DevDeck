@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="mist-blue">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,221 +8,554 @@
   </head>
   <body>
     <div id="app" class="app-shell">
-      <!-- Top Bar -->
-      <header class="topbar" data-tauri-drag-region="deep">
-        <div class="topbar-left">
-          <div class="brand">
-            <span class="brand-glyph" aria-hidden="true">&gt;_</span>
-            <span class="brand-name">DevDeck</span>
+      <!-- Full-Height Collapsible Left Sidebar -->
+      <aside class="sidebar" id="app-sidebar" aria-label="项目与分组列表">
+        <header class="sidebar-header" data-tauri-drag-region="deep">
+          <div class="sidebar-header-left">
+            <button
+              type="button"
+              class="icon-btn"
+              id="btn-toggle-sidebar"
+              data-tauri-drag-region="false"
+              title="折叠侧边栏 (Ctrl+B)"
+              aria-label="折叠侧边栏"
+              aria-expanded="true"
+            >
+              <svg viewBox="0 0 18 18" width="17" height="17" fill="none" aria-hidden="true">
+                <circle cx="3.2" cy="4.7" r="1" fill="currentColor" />
+                <circle cx="3.2" cy="9" r="1" fill="currentColor" />
+                <circle cx="3.2" cy="13.3" r="1" fill="currentColor" />
+                <path
+                  d="M6.3 4.7h8.7M6.3 9h8.7M6.3 13.3h8.7"
+                  stroke="currentColor"
+                  stroke-width="1.45"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+            <div class="brand">
+              <span class="brand-glyph" aria-hidden="true">&gt;_</span>
+              <span class="brand-name">DevDeck</span>
+            </div>
           </div>
-          <nav class="nav-tabs" id="nav-tabs" role="tablist" data-tauri-drag-region="false">
+
+          <div class="sidebar-header-right" data-tauri-drag-region="false">
+            <button
+              type="button"
+              class="icon-btn sidebar-settings-btn"
+              id="btn-open-settings"
+              title="设置与外观主题"
+              aria-label="设置与外观主题"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+                <path
+                  d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+                  stroke="currentColor"
+                  stroke-width="1.85"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+                <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.85" />
+              </svg>
+            </button>
+
+            <div class="sidebar-add-anchor">
+              <button
+                type="button"
+                class="icon-btn"
+                id="btn-sidebar-add"
+                title="添加项目或新建分组"
+                aria-label="添加项目或新建分组"
+                aria-haspopup="menu"
+                aria-expanded="false"
+              >
+                <svg viewBox="0 0 18 18" width="17" height="17" fill="none" aria-hidden="true">
+                  <path
+                    d="M9 3.6v10.8M3.6 9h10.8"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
+              <div class="popover-menu is-hidden" id="sidebar-add-menu" role="menu">
+                <button
+                  type="button"
+                  class="popover-menu-item"
+                  role="menuitem"
+                  data-add-action="project"
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                    <path
+                      d="M8 3.5v9M3.5 8h9"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                  <span>添加本地项目</span>
+                </button>
+                <button
+                  type="button"
+                  class="popover-menu-item"
+                  role="menuitem"
+                  data-add-action="group"
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                    <path
+                      d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.25 1.25h4.75A1.25 1.25 0 0 1 13.75 5.5v6.25A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z"
+                      stroke="currentColor"
+                      stroke-width="1.35"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>新建工作分组</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <!-- Primary View Segmented Control -->
+        <div class="sidebar-segmented">
+          <nav class="nav-tabs" id="nav-tabs" role="tablist" aria-label="主视图切换">
             <button
               type="button"
               class="nav-tab is-active"
+              id="nav-tab-workspace"
               data-tab="workspace"
               role="tab"
               aria-selected="true"
+              title="运行中 0 / 0 个服务"
             >
-              项目工作台
+              <span>工作台</span>
             </button>
             <button
               type="button"
               class="nav-tab"
+              id="nav-tab-ports"
               data-tab="ports"
               role="tab"
               aria-selected="false"
             >
-              端口监控
+              <span>端口</span>
               <span class="nav-badge" id="nav-port-count">0</span>
             </button>
           </nav>
         </div>
 
-        <div class="topbar-right">
-          <div class="summary-pill" id="running-summary" title="当前运行中服务统计">
-            <span class="dot dot-running"></span>
-            <span id="running-summary-text">运行中 0 / 0</span>
-          </div>
-          <button type="button" class="btn btn-primary" id="btn-add-project">
-            + 添加项目
-          </button>
-          <button type="button" class="btn btn-secondary" id="btn-add-group">
-            + 分组
-          </button>
-          <button type="button" class="btn btn-ghost" id="btn-open-settings" title="全局设置">
-            设置
-          </button>
-          <span class="toolbar-sep topbar-win-sep" aria-hidden="true"></span>
-          <div class="window-controls" data-tauri-drag-region="false" role="group" aria-label="窗口控制">
-            <button
-              type="button"
-              class="win-ctrl-btn"
-              id="btn-win-minimize"
-              title="最小化"
-              aria-label="最小化"
-            >
-              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                <path d="M2 6h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              class="win-ctrl-btn"
-              id="btn-win-maximize"
-              title="最大化"
-              aria-label="最大化"
-              data-maximized="false"
-            >
-              <svg class="win-icon-max" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.4" stroke="currentColor" stroke-width="1.2" />
-              </svg>
-              <svg class="win-icon-restore" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                <rect x="2" y="3.5" width="6.5" height="6.5" rx="1.2" stroke="currentColor" stroke-width="1.15" />
-                <path
-                  d="M4.2 3.5V2.6a1.1 1.1 0 0 1 1.1-1.1h4.1a1.1 1.1 0 0 1 1.1 1.1v4.1a1.1 1.1 0 0 1-1.1 1.1h-.9"
-                  stroke="currentColor"
-                  stroke-width="1.15"
-                  stroke-linecap="round"
-                />
-              </svg>
-            </button>
-            <button
-              type="button"
-              class="win-ctrl-btn win-ctrl-close"
-              id="btn-win-close"
-              title="关闭到托盘"
-              aria-label="关闭窗口"
-            >
-              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <!-- Workspace Panel -->
-      <main class="main-area" id="panel-workspace">
-        <aside class="sidebar" aria-label="项目与分组列表">
-          <div class="sidebar-search">
+        <!-- Sidebar Filter Input -->
+        <div class="sidebar-search">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4" />
+              <path d="M10.7 10.7L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
             <input
               type="search"
               id="sidebar-filter"
-              class="input input-sm"
+              class="input input-sm input-with-icon"
               placeholder="筛选项目或分组..."
               autocomplete="off"
               spellcheck="false"
             />
           </div>
-          <div class="sidebar-list" id="sidebar-list"></div>
-        </aside>
+        </div>
 
-        <section class="console-pane" id="console-pane">
-          <!-- Empty State when no project selected -->
-          <div class="empty-state" id="console-empty">
-            <div class="empty-mark">&gt;_</div>
-            <h2 class="empty-title">准备就绪，导入你的第一个本地服务</h2>
-            <p class="empty-desc">
-              支持自动探测 Node (Monorepo)、Rust、Go、Python (uv/venv)、Maven、Gradle 与 Docker Compose。
-              最小化到托盘后自动释放 WebView2，常驻内存 &lt; 10MB。
-            </p>
-            <div class="empty-actions">
-              <button type="button" class="btn btn-primary" id="btn-empty-add-project">
-                + 扫描并导入项目目录
-              </button>
+        <!-- Groups & Projects List (Clean bottom, no footer bar) -->
+        <div class="sidebar-list" id="sidebar-list"></div>
+      </aside>
+
+      <!-- Main Right Column -->
+      <div class="main-column">
+        <!-- Single Persistent Frameless Window Controls (Top-Right) -->
+        <div class="window-controls" data-tauri-drag-region="false" role="group" aria-label="窗口控制">
+          <button
+            type="button"
+            class="win-ctrl-btn"
+            id="btn-win-minimize"
+            title="最小化"
+            aria-label="最小化"
+          >
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M2 6h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="win-ctrl-btn"
+            id="btn-win-maximize"
+            title="最大化"
+            aria-label="最大化"
+            data-maximized="false"
+          >
+            <svg class="win-icon-max" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <rect x="2.25" y="2.25" width="7.5" height="7.5" rx="1.4" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+            <svg class="win-icon-restore" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <rect x="2" y="3.5" width="6.5" height="6.5" rx="1.2" stroke="currentColor" stroke-width="1.15" />
+              <path
+                d="M4.2 3.5V2.6a1.1 1.1 0 0 1 1.1-1.1h4.1a1.1 1.1 0 0 1 1.1 1.1v4.1a1.1 1.1 0 0 1-1.1 1.1h-.9"
+                stroke="currentColor"
+                stroke-width="1.15"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="win-ctrl-btn win-ctrl-close"
+            id="btn-win-close"
+            title="关闭到托盘"
+            aria-label="关闭窗口"
+          >
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- Workspace View -->
+        <main class="workspace-panel" id="panel-workspace">
+          <!-- Empty State when no project exists / selected -->
+          <div class="console-empty-wrap" id="console-empty">
+            <header class="empty-header" data-tauri-drag-region="deep">
+              <div class="collapsed-chrome" data-tauri-drag-region="false">
+                <button
+                  type="button"
+                  class="icon-btn"
+                  data-chrome-action="expand-sidebar"
+                  title="展开侧边栏 (Ctrl+B)"
+                  aria-label="展开侧边栏"
+                >
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="11" rx="2.2" stroke="currentColor" stroke-width="1.35" />
+                    <path d="M6 2.8v10.4" stroke="currentColor" stroke-width="1.35" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  data-chrome-action="open-settings"
+                  title="设置与外观主题"
+                  aria-label="设置与外观主题"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+                    <path
+                      d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+                      stroke="currentColor"
+                      stroke-width="1.85"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                    <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.85" />
+                  </svg>
+                </button>
+              </div>
+            </header>
+
+            <div class="empty-state">
+              <div class="empty-mark">&gt;_</div>
+              <h2 class="empty-title">准备就绪，导入你的第一个本地服务</h2>
+              <p class="empty-desc">
+                支持自动探测 Node (Monorepo)、Rust、Go、Python (uv/venv)、Maven、Gradle 与 Docker Compose。
+                最小化到托盘后自动释放 WebView2，常驻内存 &lt; 10MB。
+              </p>
+              <div class="empty-actions">
+                <button type="button" class="btn btn-prominent" id="btn-empty-add-project">
+                  + 扫描并导入项目目录
+                </button>
+              </div>
             </div>
           </div>
 
           <!-- Active Project Console -->
           <div class="console-active is-hidden" id="console-active">
-            <div class="console-header">
-              <div class="console-title-row">
-                <div class="console-identity">
-                  <h1 class="console-project-name" id="detail-name">—</h1>
-                  <span class="status-pill" id="detail-status-pill">已停止</span>
-                  <span class="meta-mono" id="detail-uptime"></span>
-                  <span class="port-chip is-hidden" id="detail-port-chip"></span>
-                  <span class="shift-badge is-hidden" id="detail-shift-badge"></span>
+            <!-- Unified Workspace Header -->
+            <header class="console-header" data-tauri-drag-region="deep">
+              <div class="console-header-left">
+                <div class="collapsed-chrome" data-tauri-drag-region="false">
                   <button
                     type="button"
-                    class="git-branch-pill is-hidden"
-                    id="detail-git-pill"
-                    title="查看当前项目 Git 改动文件树与提交分支图"
-                  ></button>
+                    class="icon-btn"
+                    data-chrome-action="expand-sidebar"
+                    title="展开侧边栏 (Ctrl+B)"
+                    aria-label="展开侧边栏"
+                  >
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                      <rect x="2" y="2.5" width="12" height="11" rx="2.2" stroke="currentColor" stroke-width="1.35" />
+                      <path d="M6 2.8v10.4" stroke="currentColor" stroke-width="1.35" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-chrome-action="open-settings"
+                    title="全局设置与外观主题"
+                    aria-label="全局设置与外观主题"
+                  >
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+                      <path
+                        d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+                        stroke="currentColor"
+                        stroke-width="1.85"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                      <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.85" />
+                    </svg>
+                  </button>
                 </div>
-                <div class="console-actions">
-                  <button type="button" class="btn btn-success btn-sm" id="btn-proj-start">
-                    ▶ 启动
-                  </button>
-                  <button type="button" class="btn btn-secondary btn-sm is-hidden" id="btn-proj-restart">
-                    ↻ 重启
-                  </button>
-                  <button type="button" class="btn btn-danger btn-sm is-hidden" id="btn-proj-stop">
-                    ■ 停止
-                  </button>
-                  <span class="toolbar-sep"></span>
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-editor" title="在默认 IDE 中打开">
-                    IDE 打开
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-explorer" title="在资源管理器中打开目录">
-                    资源管理器
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="btn-proj-edit" title="编辑项目配置">
-                    配置
-                  </button>
+
+                <div class="console-meta">
+                  <h1 class="console-project-name" id="detail-name">—</h1>
+                  <div class="console-badges" data-tauri-drag-region="false">
+                    <span class="status-pill" id="detail-status-pill" data-status="stopped">
+                      <span class="status-pill-icon" id="detail-status-icon" aria-hidden="true"></span>
+                      <span class="status-pill-label" id="detail-status-text">已停止</span>
+                      <span class="status-pill-time" id="detail-uptime"></span>
+                    </span>
+                    <button
+                      type="button"
+                      class="git-branch-pill is-hidden"
+                      id="detail-git-pill"
+                      title="查看当前项目 Git 改动文件树与提交分支图"
+                    ></button>
+                    <span class="shift-badge is-hidden" id="detail-shift-badge"></span>
+                  </div>
+                  <div class="cwd-text" id="detail-cwd"></div>
                 </div>
               </div>
 
-              <div class="console-link-row">
-                <div class="url-group">
-                  <span class="cwd-text" id="detail-cwd"></span>
-                  <div class="access-url-wrap is-hidden" id="detail-url-wrap">
-                    <button type="button" class="url-link" id="btn-open-url" title="点击在浏览器中打开"></button>
-                    <button type="button" class="btn btn-ghost btn-xs" id="btn-copy-url" title="复制访问地址">
-                      复制
+              <div class="console-header-right" data-tauri-drag-region="false">
+                <div class="console-actions">
+                  <button
+                    type="button"
+                    class="tool-action-btn is-hidden"
+                    id="btn-proj-restart"
+                    title="重启服务 (Ctrl+R)"
+                  >
+                    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true">
+                      <path
+                        d="M15.8 10a5.8 5.8 0 1 1-1.6-3.95"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                      />
+                      <path
+                        d="M14.7 2.8v3.4h-3.4"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span class="tool-action-label">重启</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="tool-action-btn is-compact-hide-label"
+                    id="btn-proj-editor"
+                    title="在默认 IDE 中打开"
+                  >
+                    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true">
+                      <rect x="2.5" y="3.5" width="15" height="13" rx="2.4" stroke="currentColor" stroke-width="1.45" />
+                      <path
+                        d="M6.2 7.8L8.8 10l-2.6 2.2M10.4 12.2h3.4"
+                        stroke="currentColor"
+                        stroke-width="1.45"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span class="tool-action-label">IDE</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="tool-action-btn is-compact-hide-label"
+                    id="btn-proj-explorer"
+                    title="在资源管理器中打开目录"
+                  >
+                    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true">
+                      <path
+                        d="M2.6 5.4A1.5 1.5 0 0 1 4.1 3.9h3.9l1.6 1.7h6.3a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4.1a1.5 1.5 0 0 1-1.5-1.5V5.4Z"
+                        stroke="currentColor"
+                        stroke-width="1.45"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                    <span class="tool-action-label">目录</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="tool-action-btn is-compact-hide-label"
+                    id="btn-proj-edit"
+                    title="编辑当前项目配置"
+                  >
+                    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" aria-hidden="true">
+                      <path
+                        d="M3.5 6h13M3.5 10h13M3.5 14h13"
+                        stroke="currentColor"
+                        stroke-width="1.45"
+                        stroke-linecap="round"
+                      />
+                      <circle cx="7.2" cy="6" r="1.9" fill="var(--bg-toolbar)" stroke="currentColor" stroke-width="1.45" />
+                      <circle cx="13.2" cy="10" r="1.9" fill="var(--bg-toolbar)" stroke="currentColor" stroke-width="1.45" />
+                      <circle cx="8.8" cy="14" r="1.9" fill="var(--bg-toolbar)" stroke="currentColor" stroke-width="1.45" />
+                    </svg>
+                    <span class="tool-action-label">配置</span>
+                  </button>
+
+                  <!-- Single Prominent Action Budget (Rightmost Anchor: Start <-> Stop Toggle) -->
+                  <div class="prominent-action-group">
+                    <button
+                      type="button"
+                      class="btn btn-prominent"
+                      id="btn-proj-start"
+                      title="启动服务 (Ctrl+R)"
+                    >
+                      <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+                        <path d="M3.6 2.3L11.5 7L3.6 11.7V2.3Z" fill="currentColor" />
+                      </svg>
+                      <span>启动</span>
                     </button>
-                    <div class="qr-anchor">
-                      <button type="button" class="btn btn-ghost btn-xs" id="btn-lan-qr">
-                        局域网二维码 ▾
-                      </button>
-                      <div class="qr-popover is-hidden" id="lan-qr-popover"></div>
-                    </div>
+
+                    <button
+                      type="button"
+                      class="btn btn-prominent is-hidden"
+                      id="btn-proj-stop"
+                      title="优雅停止服务"
+                    >
+                      <svg viewBox="0 0 14 14" width="12.5" height="12.5" fill="none" aria-hidden="true">
+                        <rect x="2.5" y="2.5" width="9" height="9" rx="1.8" fill="currentColor" />
+                      </svg>
+                      <span id="btn-proj-stop-label">停止</span>
+                    </button>
                   </div>
                 </div>
-                <div class="console-subtabs" id="console-subtabs" role="tablist" aria-label="项目视图切换">
+              </div>
+            </header>
+
+            <!-- Inline Sub-View Switcher & Log Controls Bar (42px) -->
+            <div class="console-subbar">
+              <div class="console-subtabs" id="console-subtabs" role="tablist" aria-label="项目视图切换">
+                <button
+                  type="button"
+                  class="console-subtab is-active"
+                  data-subtab="logs"
+                  role="tab"
+                  aria-selected="true"
+                >
+                  实时日志
+                </button>
+                <button
+                  type="button"
+                  class="console-subtab"
+                  data-subtab="git"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  Git 状态
+                  <span class="subtab-badge is-hidden" id="subtab-git-count">0</span>
+                </button>
+                <button
+                  type="button"
+                  class="console-subtab"
+                  data-subtab="terminal"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  终端
+                </button>
+              </div>
+
+              <!-- Inline Log Controls (visible only when logs subtab is active) -->
+              <div class="log-inline-controls" id="log-inline-controls">
+                <div class="log-search-box">
+                  <div class="search-input-wrap">
+                    <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                      <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M10.7 10.7L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                    <input
+                      type="search"
+                      id="log-search-input"
+                      class="input input-sm input-with-icon"
+                      placeholder="搜索日志 (Ctrl+F)"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <span class="search-count" id="log-search-count"></span>
+                </div>
+
+                <button
+                  type="button"
+                  class="switch-control"
+                  id="btn-log-error-only"
+                  role="switch"
+                  aria-checked="false"
+                  title="仅展示报错级别日志"
+                >
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">仅看报错</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="switch-control is-on"
+                  id="btn-log-autoscroll"
+                  role="switch"
+                  aria-checked="true"
+                  title="有新日志时自动滚动到底部"
+                >
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">自动滚动</span>
+                </button>
+
+                <div class="log-icon-actions">
                   <button
                     type="button"
-                    class="console-subtab is-active"
-                    data-subtab="logs"
-                    role="tab"
-                    aria-selected="true"
+                    class="icon-btn log-action-icon"
+                    id="btn-log-clear"
+                    title="清空日志 (Ctrl+L)"
+                    aria-label="清空日志"
                   >
-                    实时日志
+                    <svg viewBox="0 0 18 18" width="17" height="17" fill="none" aria-hidden="true">
+                      <path
+                        d="M3.5 5h11M7 5V3.7a.9.9 0 0 1 .9-.9h2.2a.9.9 0 0 1 .9.9V5M5.2 5l.7 9.2a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1L12.8 5"
+                        stroke="currentColor"
+                        stroke-width="1.35"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                   </button>
                   <button
                     type="button"
-                    class="console-subtab"
-                    data-subtab="git"
-                    role="tab"
-                    aria-selected="false"
+                    class="icon-btn log-action-icon"
+                    id="btn-log-copy-errors"
+                    title="复制最新报错栈"
+                    aria-label="复制最新报错栈"
                   >
-                    Git 状态
-                    <span class="subtab-badge is-hidden" id="subtab-git-count">0</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="console-subtab"
-                    data-subtab="terminal"
-                    role="tab"
-                    aria-selected="false"
-                  >
-                    终端
+                    <svg viewBox="0 0 18 18" width="17" height="17" fill="none" aria-hidden="true">
+                      <rect x="6.2" y="5" width="8.3" height="10" rx="1.6" stroke="currentColor" stroke-width="1.35" />
+                      <path
+                        d="M4 12.6V4.1a1.3 1.3 0 0 1 1.3-1.3h6.8"
+                        stroke="currentColor"
+                        stroke-width="1.35"
+                        stroke-linecap="round"
+                      />
+                    </svg>
                   </button>
                 </div>
               </div>
             </div>
 
-            <!-- Frontend Startup / Compile Progress Bar -->
+            <!-- Frontend Startup / Compile Progress Banner -->
             <div class="build-progress is-hidden" id="build-progress-bar" data-phase="building">
               <div class="build-progress-top">
                 <div class="build-progress-title">
@@ -247,8 +580,7 @@
             <div class="conflict-bar is-hidden" id="conflict-bar"></div>
 
             <!-- Subpanel 1: Live ANSI Logs -->
-            <div class="console-subpanel" id="console-logs-pane">
-              <!-- Live ANSI Log Viewport -->
+            <div class="console-subpanel logs-subpanel" id="console-logs-pane">
               <div
                 class="log-viewport"
                 id="log-viewport"
@@ -257,32 +589,18 @@
                 aria-label="实时日志输出"
               ></div>
 
-              <!-- Log Controls Footer -->
-              <div class="log-toolbar">
-                <div class="log-search-box">
-                  <input
-                    type="search"
-                    id="log-search-input"
-                    class="input input-sm"
-                    placeholder="搜索日志（无损高亮 · Ctrl+F）..."
-                    autocomplete="off"
-                    spellcheck="false"
-                  />
-                  <span class="search-count" id="log-search-count"></span>
-                </div>
-                <div class="log-toolbar-actions">
-                  <button type="button" class="btn btn-toggle btn-xs" id="btn-log-error-only" aria-pressed="false">
-                    仅看报错
-                  </button>
-                  <button type="button" class="btn btn-toggle btn-xs is-on" id="btn-log-autoscroll" aria-pressed="true">
-                    自动滚动 ✓
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-xs" id="btn-log-copy-errors">
-                    复制报错栈
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-xs" id="btn-log-clear">
-                    清屏
-                  </button>
+              <!-- Stopped Empty Guidance Card (shown when stopped & no logs) -->
+              <div class="log-empty-guide is-hidden" id="log-empty-guide">
+                <div class="log-empty-card">
+                  <div class="log-empty-icon" aria-hidden="true">&gt;_</div>
+                  <div class="log-empty-title">服务尚未启动</div>
+                  <div class="log-empty-cmd-row">
+                    <code class="log-empty-cmd" id="log-empty-cmd"></code>
+                    <span class="log-empty-port is-hidden" id="log-empty-port"></span>
+                  </div>
+                  <div class="log-empty-hint">
+                    点击右上角 <strong>启动</strong> 或按 <kbd>Ctrl+R</kbd> 运行服务
+                  </div>
                 </div>
               </div>
             </div>
@@ -292,7 +610,7 @@
               <div class="git-unavailable is-hidden" id="git-unavailable-state"></div>
 
               <div class="git-workbench" id="git-workbench">
-                <!-- Left Column: Working Tree Changed Files (Compact Directory Tree / Flat) -->
+                <!-- Left Column: Working Tree Changed Files -->
                 <div class="git-col git-files-col">
                   <div class="git-col-header">
                     <div class="git-col-title-group">
@@ -336,14 +654,20 @@
                   </div>
 
                   <div class="git-search-bar">
-                    <input
-                      type="search"
-                      id="git-file-search"
-                      class="input input-sm"
-                      placeholder="筛选改动文件（Ctrl+F）..."
-                      autocomplete="off"
-                      spellcheck="false"
-                    />
+                    <div class="search-input-wrap">
+                      <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                        <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4" />
+                        <path d="M10.7 10.7L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                      </svg>
+                      <input
+                        type="search"
+                        id="git-file-search"
+                        class="input input-sm input-with-icon"
+                        placeholder="筛选改动文件 (Ctrl+F)..."
+                        autocomplete="off"
+                        spellcheck="false"
+                      />
+                    </div>
                   </div>
 
                   <div class="git-files-body" id="git-files-body" role="tree" aria-label="Git 改动文件树"></div>
@@ -353,7 +677,7 @@
                   </div>
                 </div>
 
-                <!-- Right Column: Commit Branch Graph (SVG Swimlanes) -->
+                <!-- Right Column: Commit Branch Graph -->
                 <div class="git-col git-graph-col">
                   <div class="git-col-header">
                     <div class="git-col-title-group">
@@ -382,7 +706,6 @@
 
                   <div class="git-graph-body" id="git-graph-body" aria-label="Git 提交历史分支图"></div>
 
-                  <!-- Optional Read-Only Commit Touched-Files Drawer -->
                   <div class="git-commit-drawer is-hidden" id="git-commit-drawer">
                     <div class="git-drawer-header">
                       <div class="git-drawer-heading">
@@ -435,7 +758,7 @@
                 </div>
               </div>
 
-              <!-- Administrator UAC Authorization Gate (never falls back to non-admin shell) -->
+              <!-- Administrator UAC Authorization Gate -->
               <div class="term-auth-gate" id="term-auth-gate">
                 <div class="term-auth-card">
                   <div class="term-auth-mark" aria-hidden="true">🛡</div>
@@ -444,7 +767,7 @@
                     终端强制以 Windows 管理员身份运行。首次开启会弹出一次系统 UAC 授权以启动受保护的隔离终端宿主，本次会话内所有项目共享该权限，退出 DevDeck 时自动关闭。
                   </p>
                   <div class="term-auth-error is-hidden" id="term-auth-error"></div>
-                  <button type="button" class="btn btn-primary" id="btn-term-authorize">
+                  <button type="button" class="btn btn-prominent" id="btn-term-authorize">
                     🛡 授权并启动管理员终端
                   </button>
                 </div>
@@ -456,63 +779,95 @@
               </div>
             </div>
           </div>
-        </section>
-      </main>
+        </main>
 
-      <!-- Ports Monitor Panel -->
-      <main class="main-area ports-panel is-hidden" id="panel-ports">
-        <div class="ports-toolbar">
-          <div class="ports-toolbar-left">
-            <input
-              type="search"
-              id="ports-search"
-              class="input input-sm"
-              placeholder="按端口、PID、进程名或项目名过滤..."
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <label class="checkbox-inline">
-              <input type="checkbox" id="ports-only-dev" checked />
-              <span>仅显示常用开发端口与受管项目</span>
-            </label>
+        <!-- Ports Monitor View -->
+        <main class="ports-panel is-hidden" id="panel-ports">
+          <header class="ports-header" data-tauri-drag-region="deep">
+            <div class="ports-header-left">
+              <div class="collapsed-chrome" data-tauri-drag-region="false">
+                <button
+                  type="button"
+                  class="icon-btn"
+                  data-chrome-action="expand-sidebar"
+                  title="展开侧边栏 (Ctrl+B)"
+                  aria-label="展开侧边栏"
+                >
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="11" rx="2.2" stroke="currentColor" stroke-width="1.35" />
+                    <path d="M6 2.8v10.4" stroke="currentColor" stroke-width="1.35" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  data-chrome-action="open-settings"
+                  title="设置与外观主题"
+                  aria-label="设置与外观主题"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+                    <path
+                      d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"
+                      stroke="currentColor"
+                      stroke-width="1.85"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                    <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.85" />
+                  </svg>
+                </button>
+              </div>
+              <div class="ports-title-block">
+                <h1 class="ports-title">端口监控</h1>
+                <span class="ports-stats" id="ports-stats">0 条监听</span>
+              </div>
+            </div>
+
+            <div class="ports-header-right" data-tauri-drag-region="false">
+              <div class="search-input-wrap ports-search-wrap">
+                <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                  <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4" />
+                  <path d="M10.7 10.7L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+                <input
+                  type="search"
+                  id="ports-search"
+                  class="input input-sm input-with-icon"
+                  placeholder="过滤端口、PID 或进程 (Ctrl+F)"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="ports-only-dev" checked />
+                <span>仅看常用开发端口</span>
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-ports">
+                ↻ 立即扫描
+              </button>
+            </div>
+          </header>
+
+          <div class="ports-table-wrap">
+            <table class="ports-table">
+              <thead>
+                <tr>
+                  <th style="width: 96px">端口</th>
+                  <th style="width: 170px">绑定地址 / 协议</th>
+                  <th style="width: 88px">PID</th>
+                  <th style="width: 190px">进程名称</th>
+                  <th>归属 / 安全状态</th>
+                  <th style="width: 185px; text-align: right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ports-tbody"></tbody>
+            </table>
           </div>
-          <div class="ports-toolbar-right">
-            <span class="ports-stats" id="ports-stats">0 条监听</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-ports">
-              ↻ 立即扫描
-            </button>
-          </div>
-        </div>
-
-        <div class="ports-table-wrap">
-          <table class="ports-table">
-            <thead>
-              <tr>
-                <th style="width: 96px">端口</th>
-                <th style="width: 170px">绑定地址 / 协议</th>
-                <th style="width: 88px">PID</th>
-                <th style="width: 190px">进程名称</th>
-                <th>归属 / 安全状态</th>
-                <th style="width: 185px; text-align: right">操作</th>
-              </tr>
-            </thead>
-            <tbody id="ports-tbody"></tbody>
-          </table>
-        </div>
-      </main>
-
-      <!-- Bottom Status Strip -->
-      <footer class="statusbar">
-        <div class="statusbar-left" id="statusbar-tray-info">
-          托盘极轻驻留：关闭窗口释放 WebView2 (&lt;10MB) · 左键单击托盘秒级唤醒
-        </div>
-        <div class="statusbar-right" id="statusbar-cmd-preview">
-          Ctrl+F 搜索日志 · Ctrl+L 清屏
-        </div>
-      </footer>
+        </main>
+      </div>
     </div>
 
-    <!-- Custom App Context Menu (replaces default WebView2 browser menu) -->
+    <!-- Custom App Context Menu -->
     <div class="context-menu is-hidden" id="app-context-menu" role="menu"></div>
 
     <!-- Toast Container -->

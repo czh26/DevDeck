@@ -275,8 +275,6 @@ export class GitView {
   private drawerCloseBtnEl = byId<HTMLButtonElement>("btn-git-drawer-close");
   private drawerListEl = byId("git-drawer-list");
 
-  private statusbarCmdEl = byId("statusbar-cmd-preview");
-
   private currentProjectId: string | null = null;
   private currentSummary: GitSummary | null = null;
   private currentSnapshot: GitSnapshot | null = null;
@@ -309,9 +307,6 @@ export class GitView {
       this.renderSubTabChrome();
       this.syncPollingLifecycle();
       this.scheduleRefresh(false);
-    });
-    store.onConfig(() => {
-      this.syncStatusBarHint();
     });
   }
 
@@ -490,19 +485,6 @@ export class GitView {
       btn.classList.toggle("is-active", isMatch);
       btn.setAttribute("aria-selected", String(isMatch));
     });
-
-    this.syncStatusBarHint();
-  }
-
-  private syncStatusBarHint(): void {
-    const project = store.getActiveProject();
-    if (!project) return;
-    if (store.uiState.consoleSubTab === "git") {
-      this.statusbarCmdEl.textContent =
-        "Git 只读零锁模式 · Ctrl+F 筛选改动文件 · 点击分支角标快速切换";
-    } else if (store.uiState.consoleSubTab === "logs") {
-      this.statusbarCmdEl.textContent = `${project.command} ${project.args.join(" ")}`.trim();
-    }
   }
 
   private syncControlButtons(): void {
@@ -661,7 +643,27 @@ export class GitView {
     const displayCount = this.onlyProjectSubdir ? summary.changedCount : summary.repoChangedCount;
 
     const frag = document.createDocumentFragment();
-    frag.appendChild(createEl("span", { className: "git-pill-glyph", text: "⎇" }));
+    const glyphWrap = createEl("span", { className: "git-pill-glyph" });
+    const branchSvg = createSvgEl("svg", {
+      viewBox: "0 0 16 16",
+      width: 13,
+      height: 13,
+      fill: "none",
+      "aria-hidden": "true",
+    });
+    branchSvg.append(
+      createSvgEl("circle", { cx: 5, cy: 3.5, r: 1.6, stroke: "currentColor", "stroke-width": 1.4 }),
+      createSvgEl("circle", { cx: 11.5, cy: 5, r: 1.6, stroke: "currentColor", "stroke-width": 1.4 }),
+      createSvgEl("circle", { cx: 5, cy: 12.5, r: 1.6, stroke: "currentColor", "stroke-width": 1.4 }),
+      createSvgEl("path", {
+        d: "M5 5.1v5.8M11.5 6.6c0 2.2-1.8 3.2-6.5 3.4",
+        stroke: "currentColor",
+        "stroke-width": 1.4,
+        "stroke-linecap": "round",
+      })
+    );
+    glyphWrap.appendChild(branchSvg);
+    frag.appendChild(glyphWrap);
     frag.appendChild(createEl("span", { className: "git-pill-branch", text: branchText }));
 
     if (summary.ahead > 0 || summary.behind > 0) {
@@ -1171,7 +1173,7 @@ export class GitView {
             cx: row.cx,
             cy: row.cy,
             r: 4.5,
-            fill: "#0a0e19",
+            fill: "var(--bg-canvas)",
             stroke: row.color,
             "stroke-width": 1.6,
             "stroke-dasharray": "2.4 1.6",
@@ -1193,7 +1195,7 @@ export class GitView {
             cy: row.cy,
             r: 4.1,
             fill: row.color,
-            stroke: "#090d18",
+            stroke: "var(--bg-canvas)",
             "stroke-width": 1.4,
           })
         );
@@ -1203,7 +1205,7 @@ export class GitView {
             cx: row.cx,
             cy: row.cy,
             r: 3.9,
-            fill: "#090d18",
+            fill: "var(--bg-canvas)",
             stroke: row.color,
             "stroke-width": 2,
           })
@@ -1215,7 +1217,7 @@ export class GitView {
             cy: row.cy,
             r: 3.3,
             fill: row.color,
-            stroke: "#090d18",
+            stroke: "var(--bg-canvas)",
             "stroke-width": 1.1,
           })
         );

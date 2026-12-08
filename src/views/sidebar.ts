@@ -1,6 +1,6 @@
 import { api, type ProjectConfig, type ProjectGroup, type ProjectRuntimeState } from "../api/tauri";
 import { store } from "../store";
-import { byId, createEl, showToast } from "../utils/dom";
+import { byId, createEl, showToast, syncStatusGlyph } from "../utils/dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -85,7 +85,10 @@ export class SidebarView {
         attrs: { "data-group-id": grp.id },
       });
 
-      const header = createEl("div", { className: "group-header" });
+      const header = createEl("div", {
+        className: "group-header",
+        attrs: { "data-group-id": grp.id },
+      });
       const toggleBtn = createEl("button", {
         className: "group-toggle",
         attrs: {
@@ -215,7 +218,9 @@ export class SidebarView {
     });
 
     const left = createEl("div", { className: "project-card-left" });
-    left.appendChild(createEl("span", { className: `dot dot-${state.status}` }));
+    const statusGlyph = createEl("span", { className: "status-glyph" });
+    syncStatusGlyph(statusGlyph, state.status);
+    left.appendChild(statusGlyph);
 
     const meta = createEl("div", { className: "project-card-meta" });
     meta.appendChild(createEl("span", { className: "project-card-name", text: project.name }));
@@ -275,8 +280,8 @@ export class SidebarView {
     cards.forEach((card) => {
       card.setAttribute("data-status", state.status);
 
-      const dot = card.querySelector<HTMLElement>(".dot");
-      if (dot) dot.className = `dot dot-${state.status}`;
+      const glyph = card.querySelector<HTMLElement>(".status-glyph");
+      if (glyph) syncStatusGlyph(glyph, state.status);
 
       const conflict = card.querySelector<HTMLElement>(".card-conflict-dot");
       if (conflict) {

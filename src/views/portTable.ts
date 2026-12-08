@@ -47,6 +47,13 @@ export class PortTableView {
     }
   }
 
+  focusSearch(): void {
+    if (store.uiState.activeTab === "ports") {
+      this.searchInput.focus();
+      this.searchInput.select();
+    }
+  }
+
   private handleTabVisibility(): void {
     if (store.uiState.activeTab === "ports") {
       if (this.rowsDirty) {

@@ -33,9 +33,36 @@ impl Default for WorkspaceConfig {
     }
 }
 
+pub const DEFAULT_THEME: &str = "mist-blue";
+
+pub const VALID_THEMES: &[&str] = &[
+    "frost-crimson",
+    "mist-blue",
+    "muted-sage",
+    "cloud-blue",
+    "dusty-rose",
+    "pale-sage",
+    "warm-oat",
+];
+
+pub fn normalize_theme(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if VALID_THEMES.contains(&trimmed) {
+        trimmed.to_string()
+    } else {
+        DEFAULT_THEME.to_string()
+    }
+}
+
+pub fn is_light_theme(theme: &str) -> bool {
+    matches!(theme, "cloud-blue" | "dusty-rose" | "pale-sage" | "warm-oat")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_theme")]
+    pub theme: String,
     #[serde(default = "default_editor")]
     pub default_editor: String,
     #[serde(default = "default_true")]
@@ -52,6 +79,10 @@ pub struct AppSettings {
     pub inject_fullstack_env: bool,
     #[serde(default)]
     pub auto_start_on_boot: bool,
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
 }
 
 fn default_editor() -> String {
@@ -73,6 +104,7 @@ fn default_max_log_bytes() -> usize {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            theme: default_theme(),
             default_editor: default_editor(),
             open_editor_as_admin: true,
             minimize_to_tray: true,
@@ -185,6 +217,8 @@ pub struct UiState {
     pub git_all_branches: bool,
     #[serde(default = "default_terminal_shell")]
     pub terminal_shell: String,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 fn default_active_tab() -> String {
@@ -215,6 +249,7 @@ impl Default for UiState {
             git_view_mode: default_git_view_mode(),
             git_all_branches: true,
             terminal_shell: default_terminal_shell(),
+            sidebar_collapsed: false,
         }
     }
 }
@@ -266,6 +301,7 @@ impl ConfigStore {
         match fs::read_to_string(&path) {
             Ok(raw) => match serde_json::from_str::<WorkspaceConfig>(&raw) {
                 Ok(mut cfg) => {
+                    cfg.settings.theme = normalize_theme(&cfg.settings.theme);
                     // Enforce sane floors on log limits
                     if cfg.settings.max_log_lines < 100 {
                         cfg.settings.max_log_lines = 100;
@@ -285,7 +321,9 @@ impl ConfigStore {
     }
 
     pub fn save_config(&self, config: &WorkspaceConfig) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(config)
+        let mut sanitized = config.clone();
+        sanitized.settings.theme = normalize_theme(&sanitized.settings.theme);
+        let json = serde_json::to_string_pretty(&sanitized)
             .map_err(|e| format!("序列化配置失败: {}", e))?;
         atomic_write(&self.config_path(), json.as_bytes())
     }
@@ -515,5 +553,62 @@ mod tests {
         assert_eq!(parsed.groups.len(), 1);
         assert_eq!(parsed.groups[0].id, "grp_legacy");
         assert_eq!(parsed.groups[0].project_ids, vec!["prj_1"]);
+        assert_eq!(parsed.settings.theme, DEFAULT_THEME);
+    }
+
+    #[test]
+    fn test_theme_persistence_validation_and_sidebar_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::with_dir(dir.path().to_path_buf());
+
+        // Default config uses V6-1 mist-blue
+        let default_cfg = store.load_config();
+        assert_eq!(default_cfg.settings.theme, "mist-blue");
+        assert!(!is_light_theme(&default_cfg.settings.theme));
+
+        // Every valid Morandi theme round-trips cleanly
+        for &theme in VALID_THEMES {
+            let mut cfg = WorkspaceConfig::default();
+            cfg.settings.theme = theme.to_string();
+            store.save_config(&cfg).unwrap();
+            let loaded = store.load_config();
+            assert_eq!(loaded.settings.theme, theme);
+        }
+
+        // Unknown / corrupted legacy theme safely falls back to mist-blue on load
+        let unknown_json = r#"{
+            "version": 1,
+            "settings": { "theme": "neon-rainbow-legacy" },
+            "groups": [],
+            "projects": []
+        }"#;
+        fs::write(store.config_path(), unknown_json).unwrap();
+        let loaded_fallback = store.load_config();
+        assert_eq!(loaded_fallback.settings.theme, "mist-blue");
+
+        // Saving an invalid theme also sanitizes to mist-blue
+        let mut bad_cfg = WorkspaceConfig::default();
+        bad_cfg.settings.theme = "unknown-id".into();
+        store.save_config(&bad_cfg).unwrap();
+        assert_eq!(store.load_config().settings.theme, "mist-blue");
+
+        // Light vs dark family detection
+        assert!(!is_light_theme("frost-crimson"));
+        assert!(!is_light_theme("mist-blue"));
+        assert!(!is_light_theme("muted-sage"));
+        assert!(is_light_theme("cloud-blue"));
+        assert!(is_light_theme("dusty-rose"));
+        assert!(is_light_theme("pale-sage"));
+        assert!(is_light_theme("warm-oat"));
+
+        // UiState sidebar_collapsed defaults false on legacy JSON and persists when true
+        let legacy_ui_json = r#"{ "activeTab": "workspace" }"#;
+        fs::write(store.ui_state_path(), legacy_ui_json).unwrap();
+        assert!(!store.load_ui_state().sidebar_collapsed);
+
+        let mut ui = UiState::default();
+        ui.sidebar_collapsed = true;
+        store.save_ui_state(&ui).unwrap();
+        assert!(store.load_ui_state().sidebar_collapsed);
     }
 }
