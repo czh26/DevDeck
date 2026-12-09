@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Verify manifest and tag versions
+        id: meta
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $argsList = @("scripts/release-notes.mjs", "--print-version")
+          if ($env:REF_TYPE -eq "tag") {
+            $argsList += @("--verify-tag", $env:REF_NAME)
+          }
+          $ver = (& node @argsList).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $ver) { exit 1 }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "[Release] Verified version: v$ver"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install Tauri CLI
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo binstall -y tauri-cli --version "^2"
+          cargo tauri --version
+
+      - name: Run pre-release verification suite
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:artifacts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:rust -- --no-clean
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build & archive Windows deliverables
+        run: npm run tauri:build -- --keep-release-cache --skip-guard
+
+      - name: Generate Release Notes from CHANGELOG
+        run: node scripts/release-notes.mjs --out release-notes.md
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: devdeck-v${{ steps.meta.outputs.version }}-windows-x64
+          path: |
+            releases/DevDeck_${{ steps.meta.outputs.version }}_x64-setup.exe
+            releases/devdeck.exe
+            releases/SHA256SUMS.txt
+            releases/release-manifest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: DevDeck ${{ github.ref_name }}
+          body_path: release-notes.md
+          draft: false
+          prerelease: false
+          files: |
+            releases/DevDeck_${{ steps.meta.outputs.version }}_x64-setup.exe
+            releases/devdeck.exe
+            releases/SHA256SUMS.txt
+            releases/release-manifest.json
