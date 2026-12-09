@@ -11,7 +11,9 @@
 在一个窗口内统一管理多项目前后端服务启停、实时彩色日志、内置管理员终端、端口监控查杀与 Git 变更图谱；关闭窗口退居系统托盘后自动释放 WebView2，后台常驻内存稳定控制在 **< 10MB**。
 
 <p align="center">
-  <img src="./docs/screenshot.jpg" alt="DevDeck 主界面预览" width="100%" />
+  <img src="./docs/preview-carousel.webp" alt="DevDeck 主界面深浅莫兰迪主题轮播预览" width="100%" />
+  <br />
+  <sub>默认深色莫兰迪（霜雾灰蓝 V6-1） ↔ 浅色莫兰迪（云雾灰蓝 V7-1）自动轮播预览</sub>
 </p>
 
 ---
