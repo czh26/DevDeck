@@ -517,11 +517,15 @@ async fn test_webpack_progress_suppression_and_browser_opens_only_after_compile_
     let work_dir = tmp.path().join("work");
     fs::create_dir_all(&work_dir).unwrap();
 
+    let finish_flag = work_dir.join("finish.flag");
     let mock_webpack = work_dir.join("mock_webpack_dev.js");
     fs::write(
         &mock_webpack,
         r#"
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
+const finishFlag = path.join(__dirname, 'finish.flag');
 const server = http.createServer((req, res) => res.end('ok'));
 server.listen(0, '127.0.0.1', () => {
   const port = server.address().port;
@@ -529,21 +533,27 @@ server.listen(0, '127.0.0.1', () => {
   console.log('<i> [webpack-dev-server] Project is running at:');
   console.log('<i> [webpack-dev-server] Loopback: http://localhost:' + port + '/');
 
-  let step = 0;
+  // Emit initial progress immediately so building state is deterministically observable on slow CI VMs
+  console.error('<s> [webpack.Progress] 14% building 100/1100 modules 6 active D:\\work\\app\\src\\main.ts');
+  console.error('<s> [webpack.Progress] 26% building 250/1100 modules 12 active D:\\work\\app\\node_modules\\echarts\\lib\\component\\brush.js');
+
+  let step = 3;
+  const startedAt = Date.now();
   const timer = setInterval(() => {
-    step += 1;
-    const pct = Math.min(98, 10 + step * 4);
-    console.error(
-      '<s> [webpack.Progress] ' + pct + '% building ' + (step * 50) + '/1100 modules 12 active D:\\work\\app\\node_modules\\echarts\\lib\\component\\brush.js'
-    );
-    if (step >= 22) {
+    if (fs.existsSync(finishFlag) || Date.now() - startedAt > 15000) {
       clearInterval(timer);
       console.error('<s> [webpack.Progress] 100%');
       console.log(' DONE  Compiled successfully in 1100ms');
       console.log('  App running at:');
       console.log('  - Local:   http://localhost:' + port + '/');
+      return;
     }
-  }, 45);
+    step += 1;
+    const pct = Math.min(94, 26 + step * 3);
+    console.error(
+      '<s> [webpack.Progress] ' + pct + '% building ' + (step * 50) + '/1100 modules 12 active D:\\work\\app\\node_modules\\echarts\\lib\\component\\brush.js'
+    );
+  }, 50);
 });
 process.on('SIGINT', () => server.close(() => process.exit(0)));
 "#,
@@ -572,10 +582,10 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
 
     pm.start_project("prj_webpack", false).await.unwrap();
 
-    // Poll while webpack is actively compiling (~450ms in): port is already bound & URL already printed!
+    // Poll up to 10s (accommodates cold node.exe startup on loaded CI VMs) until building progress >= 20%
     let mut observed_building = false;
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         pm.refresh_managed_project_ports().await;
         let snap = pm.get_workspace_snapshot().await;
         let st = &snap.states["prj_webpack"];
@@ -597,12 +607,26 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
     }
     assert!(
         observed_building,
-        "Expected to observe structured building progress during webpack compilation"
+        "Expected to observe structured building progress during webpack compilation; logs={:?}",
+        pm.get_logs_snapshot("prj_webpack")
     );
 
-    // Wait for compilation to complete and post-ready auto-open settle (~180ms) to trigger
+    // Stay in active compilation briefly and verify port scan + settle never open browser early
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    pm.refresh_managed_project_ports().await;
+    let snap_mid = pm.get_workspace_snapshot().await;
+    assert_eq!(snap_mid.states["prj_webpack"].status, ProjectStatus::Starting);
+    assert!(
+        !pm.was_browser_opened("prj_webpack"),
+        "Browser must remain suppressed while compilation is still in progress"
+    );
+
+    // Signal mock webpack to finish compiling cleanly
+    fs::write(&finish_flag, "done").unwrap();
+
+    // Wait up to 10s for compilation to complete and post-ready auto-open settle (~180ms) to trigger
     let mut opened_after_ready = false;
-    for _ in 0..40 {
+    for _ in 0..125 {
         tokio::time::sleep(Duration::from_millis(80)).await;
         pm.refresh_managed_project_ports().await;
         let snap = pm.get_workspace_snapshot().await;
@@ -621,7 +645,8 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
     }
     assert!(
         opened_after_ready,
-        "Expected status=Running, build_progress=ready(100%), and browser opened AFTER compile completion"
+        "Expected status=Running, build_progress=ready(100%), and browser opened AFTER compile completion; state={:?}",
+        pm.get_workspace_snapshot().await.states.get("prj_webpack")
     );
 
     // Verify zero [webpack.Progress] spam lines flooded the log buffer while meaningful banners remain!
@@ -656,22 +681,32 @@ async fn test_restart_lock_atomicity_group_token_cleanup_and_late_bundler_revert
     let work_dir = tmp.path().join("work");
     fs::create_dir_all(&work_dir).unwrap();
 
+    let emit_error_flag = work_dir.join("emit_error.flag");
     // Custom script name intentionally contains no bundler keyword (`custom_loader.js`)
     let custom_loader = work_dir.join("custom_loader.js");
     fs::write(
         &custom_loader,
         r#"
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
+const emitErrorFlag = path.join(__dirname, 'emit_error.flag');
 const server = http.createServer((req, res) => res.end('dev'));
 server.listen(0, '127.0.0.1', () => {
   const port = server.address().port;
   console.log('Listening on http://127.0.0.1:' + port + '/');
+  // Emit late bundler progress well within the 200ms non-frontend settle window (50ms << 200ms)
+  // so it deterministically arrives after URL-triggered Running promotion and cancels auto-open.
   setTimeout(() => {
     console.error('<s> [webpack.Progress] 35% building 100/300 modules 5 active app.js');
-  }, 180);
-  setTimeout(() => {
-    console.log(' ERROR  Failed to compile with 1 error');
-  }, 420);
+    const startedAt = Date.now();
+    const waitErr = setInterval(() => {
+      if (fs.existsSync(emitErrorFlag) || Date.now() - startedAt > 15000) {
+        clearInterval(waitErr);
+        console.log(' ERROR  Failed to compile with 1 error');
+      }
+    }, 30);
+  }, 50);
 });
 process.on('SIGINT', () => server.close(() => process.exit(0)));
 "#,
@@ -713,11 +748,11 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
         "Completed start_group must not leak CancellationToken in group_tokens"
     );
 
-    // 2. Port binds immediately (-> Running), then at ~180ms progress arrives (-> reverts to Starting!),
-    //    then at ~420ms compile fails (-> phase=error, browser NEVER auto-opened).
+    // 2. Port binds immediately (-> Running), then at ~50ms progress arrives (-> reverts to Starting!),
+    //    and holds in building state until we signal compile failure (-> phase=error, browser NEVER opens).
     let mut saw_reverted_starting = false;
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(35)).await;
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         pm.refresh_managed_project_ports().await;
         let snap = pm.get_workspace_snapshot().await;
         let st = &snap.states["prj_custom"];
@@ -735,12 +770,17 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
             break;
         }
     }
-    assert!(saw_reverted_starting, "Expected to observe 35% building state");
+    assert!(
+        saw_reverted_starting,
+        "Expected to observe 35% building state; state={:?}",
+        pm.get_workspace_snapshot().await.states.get("prj_custom")
+    );
 
-    // Wait past compile failure
+    // Trigger compile failure deterministically and wait up to 10s for phase=error
+    fs::write(&emit_error_flag, "fail").unwrap();
     let mut saw_error_phase = false;
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         pm.refresh_managed_project_ports().await;
         let snap = pm.get_workspace_snapshot().await;
         let st = &snap.states["prj_custom"];
@@ -749,7 +789,13 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
             break;
         }
     }
-    assert!(saw_error_phase, "Expected phase=error after compile failure");
+    assert!(
+        saw_error_phase,
+        "Expected phase=error after compile failure; state={:?}",
+        pm.get_workspace_snapshot().await.states.get("prj_custom")
+    );
+    // Sleep past the 200ms settle window to confirm auto-open never fires after compile error
+    tokio::time::sleep(Duration::from_millis(260)).await;
     assert!(
         !pm.was_browser_opened("prj_custom"),
         "Browser must not auto-open when build phase is error"
@@ -759,7 +805,21 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
     //    for restart_project's op_lock and stop the restarted service cleanly.
     let pm_restart = Arc::clone(&pm);
     let restart_task = tokio::spawn(async move { pm_restart.restart_project("prj_custom").await });
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    // Wait until restart_task has deterministically acquired op_lock and transitioned out of Starting/Running
+    let mut restart_entered_stop = false;
+    for _ in 0..400 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let st = pm.get_workspace_snapshot().await.states["prj_custom"].status;
+        if matches!(st, ProjectStatus::Stopping | ProjectStatus::Stopped) {
+            restart_entered_stop = true;
+            break;
+        }
+    }
+    assert!(
+        restart_entered_stop,
+        "Expected restart_project to enter Stopping/Stopped while holding op_lock"
+    );
+
     pm.stop_project("prj_custom").await.unwrap();
     let restart_res = restart_task.await.unwrap().unwrap();
     assert!(matches!(restart_res, StartResult::Started { .. }));
