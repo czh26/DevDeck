@@ -157,6 +157,7 @@ async function bootstrap(): Promise<void> {
 
   const renderTab = () => {
     const active = store.uiState.activeTab;
+    navTabs.dataset.activeTab = active;
     panelWorkspace.classList.toggle("is-hidden", active !== "workspace");
     panelPorts.classList.toggle("is-hidden", active !== "ports");
     navTabs.querySelectorAll<HTMLButtonElement>(".nav-tab").forEach((btn) => {
@@ -169,6 +170,7 @@ async function bootstrap(): Promise<void> {
   const renderSummaryTooltips = () => {
     const { running, total } = store.countActive();
     navWorkspaceTab.title = `工作台 · 运行中 ${running} / ${total} 个服务`;
+    navWorkspaceTab.classList.toggle("has-running", running > 0);
 
     const s = store.config.settings;
     if (s.minimizeToTray && s.releaseWebviewOnTray) {

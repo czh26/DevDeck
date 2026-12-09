@@ -244,39 +244,73 @@ html.is-sidebar-collapsed .sidebar {
   background: var(--bg-hover);
 }
 
-/* Primary View Segmented Control (工作台 | 端口 N) */
+/* Primary View Segmented Control (工作台 | 端口 N — Scheme A: Mist Specular Pill) */
 .sidebar-segmented {
   padding: 8px 16px 12px;
   flex-shrink: 0;
 }
 
 .nav-tabs {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 3px;
   padding: 3px;
   border-radius: var(--radius-pill);
-  background: var(--bg-track);
+  background: var(--nav-groove-bg);
   border: 1px solid var(--border-subtle);
+  box-shadow: var(--nav-groove-shadow);
+}
+
+.nav-tabs-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: var(--radius-pill);
+  background: var(--nav-thumb-bg);
+  border: 1px solid var(--nav-thumb-border);
+  box-shadow: var(--nav-thumb-shadow);
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.nav-tabs-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--nav-thumb-glaze);
+  pointer-events: none;
+}
+
+.nav-tabs[data-active-tab="ports"] .nav-tabs-thumb {
+  transform: translateX(100%);
 }
 
 .nav-tab {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 12px;
+  height: 31px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: color 0.18s ease;
 }
 
 .nav-tab:hover {
@@ -284,22 +318,62 @@ html.is-sidebar-collapsed .sidebar {
 }
 
 .nav-tab.is-active {
-  color: var(--text-primary);
-  background: var(--bg-elevated);
+  color: var(--accent-soft-text);
   font-weight: 600;
-  box-shadow: var(--specular-top), var(--shadow-elevated);
+}
+
+.nav-tab-icon {
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: opacity 0.18s ease, color 0.18s ease;
+}
+
+.nav-tab:hover .nav-tab-icon {
+  opacity: 0.92;
+}
+
+.nav-tab.is-active .nav-tab-icon {
+  opacity: 1;
+  color: var(--accent-bar);
+}
+
+.nav-live-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--signal-running);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--signal-running) 65%, transparent);
+}
+
+.nav-tab.has-running .nav-live-dot {
+  display: inline-block;
 }
 
 .nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background: var(--nav-badge-bg);
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
 .nav-tab.is-active .nav-badge {
-  color: var(--text-primary);
+  background: var(--nav-badge-active-bg);
+  border-color: var(--nav-badge-active-border);
+  color: var(--accent-soft-text);
 }
 
 /* Search Input with Leading Icon */

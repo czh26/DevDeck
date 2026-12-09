@@ -73,6 +73,24 @@
   --shadow-elevated: 0 2px 8px rgba(0, 0, 0, 0.36);
   --shadow-overlay: 0 18px 48px rgba(0, 0, 0, 0.62);
 
+  /* Sidebar Mist Specular Segmented Control (Scheme A — Pill) */
+  --nav-groove-bg: rgba(10, 11, 16, 0.64);
+  --nav-groove-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.05);
+  --nav-thumb-bg: radial-gradient(
+    130% 150% at 18% 0%,
+    color-mix(in srgb, var(--accent-bar) 34%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent-soft) 72%, var(--bg-elevated)) 56%,
+    color-mix(in srgb, var(--bg-elevated) 92%, var(--accent-primary) 8%) 100%
+  );
+  --nav-thumb-border: color-mix(in srgb, var(--accent-bar) 56%, rgba(255, 255, 255, 0.14));
+  --nav-thumb-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.22),
+    0 3px 12px -3px color-mix(in srgb, var(--accent-bar) 40%, rgba(0, 0, 0, 0.38));
+  --nav-thumb-glaze: linear-gradient(120deg, rgba(255, 255, 255, 0.15) 0%, transparent 48%);
+  --nav-badge-bg: rgba(255, 255, 255, 0.08);
+  --nav-badge-active-bg: color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  --nav-badge-active-border: color-mix(in srgb, var(--accent-bar) 40%, transparent);
+
   /* Scrollbar & Switches */
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
@@ -234,6 +252,24 @@
   --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --shadow-elevated: 0 1px 3px rgba(24, 32, 38, 0.10), 0 1px 2px rgba(24, 32, 38, 0.06);
   --shadow-overlay: 0 16px 40px rgba(24, 32, 38, 0.16);
+
+  /* Sidebar Mist Specular Segmented Control (Scheme A — Pill) */
+  --nav-groove-bg: rgba(24, 32, 38, 0.065);
+  --nav-groove-shadow: inset 0 1px 2.5px rgba(24, 32, 38, 0.10), 0 1px 0 rgba(255, 255, 255, 0.72);
+  --nav-thumb-bg: radial-gradient(
+    130% 150% at 18% 0%,
+    color-mix(in srgb, var(--accent-bar) 22%, var(--bg-elevated)) 0%,
+    color-mix(in srgb, var(--accent-soft) 68%, var(--bg-elevated)) 56%,
+    var(--bg-elevated) 100%
+  );
+  --nav-thumb-border: color-mix(in srgb, var(--accent-bar) 46%, rgba(255, 255, 255, 0.6));
+  --nav-thumb-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.92),
+    0 3px 10px -3px color-mix(in srgb, var(--accent-bar) 32%, rgba(24, 32, 38, 0.16));
+  --nav-thumb-glaze: linear-gradient(120deg, rgba(255, 255, 255, 0.42) 0%, transparent 50%);
+  --nav-badge-bg: rgba(24, 32, 38, 0.075);
+  --nav-badge-active-bg: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  --nav-badge-active-border: color-mix(in srgb, var(--accent-bar) 34%, transparent);
 
   /* Scrollbar & Switches */
   --scrollbar-thumb: rgba(24, 32, 38, 0.16);
