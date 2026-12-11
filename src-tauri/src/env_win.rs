@@ -1555,6 +1555,54 @@ mod tests {
     }
 
     #[test]
+    fn test_java_local_profile_args_escaping_for_batch_and_exe() {
+        let cmd_exe = PathBuf::from("C:\\Windows\\System32\\cmd.exe");
+
+        // Maven wrapper (.cmd): `=` triggers double-quote wrapping so cmd.exe does not split the flag
+        let mvnw = PathBuf::from("D:\\work\\svc\\mvnw.cmd");
+        let mvn_line = build_cmd_batch_command_line(
+            &cmd_exe,
+            &mvnw,
+            &[
+                "spring-boot:run".into(),
+                "-Dspring-boot.run.profiles=local".into(),
+            ],
+        )
+        .unwrap();
+        assert!(mvn_line.contains("spring-boot:run \"-Dspring-boot.run.profiles=local\""));
+
+        // Gradle wrapper (.bat): `--args=--spring.profiles.active=local` safely quoted without inner single quotes
+        let gradlew = PathBuf::from("D:\\work\\svc\\gradlew.bat");
+        let gradle_line = build_cmd_batch_command_line(
+            &cmd_exe,
+            &gradlew,
+            &[
+                "bootRun".into(),
+                "--no-daemon".into(),
+                "--args=--spring.profiles.active=local".into(),
+            ],
+        )
+        .unwrap();
+        assert!(gradle_line.contains("bootRun --no-daemon \"--args=--spring.profiles.active=local\""));
+
+        // Direct java.exe: preserves exact order `-jar <file> --spring.profiles.active=local`
+        let java_exe = PathBuf::from("C:\\Program Files\\Java\\jdk-21\\bin\\java.exe");
+        let java_line = build_direct_exe_command_line(
+            &java_exe,
+            &[
+                "-jar".into(),
+                "demo.jar".into(),
+                "--spring.profiles.active=local".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            java_line,
+            "\"C:\\Program Files\\Java\\jdk-21\\bin\\java.exe\" -jar demo.jar --spring.profiles.active=local"
+        );
+    }
+
+    #[test]
     fn test_parse_editor_command_variants() {
         let mut env = WinEnvMap::new();
         env.insert("LOCALAPPDATA".into(), "C:\\Users\\Alice\\AppData\\Local".into());

@@ -274,9 +274,13 @@ export class ModalManager {
       scriptChipsWrap.replaceChildren();
       if (scanned.availableScripts.length > 0) {
         scriptChipsWrap.classList.remove("is-hidden");
+        const formattedDefaultArgs = formatArgsString(scanned.args);
         for (const opt of scanned.availableScripts) {
+          const isDefaultMatch =
+            opt.command === scanned.command &&
+            formatArgsString(opt.args) === formattedDefaultArgs;
           const chip = createEl("button", {
-            className: "script-chip",
+            className: isDefaultMatch ? "script-chip is-active" : "script-chip",
             text: opt.name,
             attrs: { type: "button", title: opt.preview },
           });
