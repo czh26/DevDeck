@@ -30,10 +30,10 @@ pub struct ScannedProject {
 
 const MAX_MONOREPO_UPWARD_DEPTH: usize = 4;
 
-const MAVEN_LOCAL_PROFILE_ARG: &str = "-Dspring-boot.run.profiles=local";
-const JVM_LOCAL_PROFILE_ARG: &str = "-Dspring.profiles.active=local";
-const GRADLE_LOCAL_PROFILE_ARG: &str = "--args=--spring.profiles.active=local";
-const SPRING_APP_LOCAL_PROFILE_ARG: &str = "--spring.profiles.active=local";
+const MAVEN_DEV_PROFILE_ARG: &str = "-Dspring-boot.run.profiles=dev";
+const JVM_DEV_PROFILE_ARG: &str = "-Dspring.profiles.active=dev";
+const GRADLE_DEV_PROFILE_ARG: &str = "--args=--spring.profiles.active=dev";
+const SPRING_APP_DEV_PROFILE_ARG: &str = "--spring.profiles.active=dev";
 
 /// Inspect a project directory and detect stack, package manager (with Monorepo upward lockfile search),
 /// default launch/stop commands, available scripts, and inferred expected port.
@@ -447,6 +447,9 @@ fn has_spring_config_files(dir: &Path) -> bool {
         "application.yml",
         "application.yaml",
         "application.properties",
+        "application-dev.yml",
+        "application-dev.yaml",
+        "application-dev.properties",
         "application-local.yml",
         "application-local.yaml",
         "application-local.properties",
@@ -509,9 +512,9 @@ fn scan_maven_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProj
         .unwrap_or_else(|| "mvn".into());
     let manager = if wrapper.is_some() { "mvnw" } else { "mvn" };
 
-    let spring_boot_args = vec!["spring-boot:run".into(), MAVEN_LOCAL_PROFILE_ARG.into()];
+    let spring_boot_args = vec!["spring-boot:run".into(), MAVEN_DEV_PROFILE_ARG.into()];
     let exec_java_args = if is_spring {
-        vec!["exec:java".into(), JVM_LOCAL_PROFILE_ARG.into()]
+        vec!["exec:java".into(), JVM_DEV_PROFILE_ARG.into()]
     } else {
         vec!["exec:java".into()]
     };
@@ -524,14 +527,14 @@ fn scan_maven_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProj
 
     let mut available_scripts = vec![
         ScriptOption {
-            name: "spring-boot:run (local)".into(),
+            name: "spring-boot:run (dev)".into(),
             command: command.clone(),
             args: spring_boot_args.clone(),
             preview: format!("{} {}", command, spring_boot_args.join(" ")),
         },
         ScriptOption {
             name: if is_spring {
-                "exec:java (local)".into()
+                "exec:java (dev)".into()
             } else {
                 "exec:java".into()
             },
@@ -546,10 +549,10 @@ fn scan_maven_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProj
         let jar_args = vec![
             "-jar".into(),
             rel_jar,
-            SPRING_APP_LOCAL_PROFILE_ARG.into(),
+            SPRING_APP_DEV_PROFILE_ARG.into(),
         ];
         available_scripts.push(ScriptOption {
-            name: "java -jar (local)".into(),
+            name: "java -jar (dev)".into(),
             command: "java".into(),
             args: jar_args.clone(),
             preview: format!("java {}", jar_args.join(" ")),
@@ -596,13 +599,13 @@ fn scan_gradle_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
     let boot_run_args = vec![
         "bootRun".into(),
         "--no-daemon".into(),
-        GRADLE_LOCAL_PROFILE_ARG.into(),
+        GRADLE_DEV_PROFILE_ARG.into(),
     ];
     let run_args = if is_spring {
         vec![
             "run".into(),
             "--no-daemon".into(),
-            GRADLE_LOCAL_PROFILE_ARG.into(),
+            GRADLE_DEV_PROFILE_ARG.into(),
         ]
     } else {
         vec!["run".into(), "--no-daemon".into()]
@@ -616,14 +619,14 @@ fn scan_gradle_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
 
     let mut available_scripts = vec![
         ScriptOption {
-            name: "bootRun (local)".into(),
+            name: "bootRun (dev)".into(),
             command: command.clone(),
             args: boot_run_args.clone(),
             preview: format!("{} {}", command, boot_run_args.join(" ")),
         },
         ScriptOption {
             name: if is_spring {
-                "run (local)".into()
+                "run (dev)".into()
             } else {
                 "run --no-daemon".into()
             },
@@ -641,10 +644,10 @@ fn scan_gradle_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
         let jar_args = vec![
             "-jar".into(),
             rel_jar,
-            SPRING_APP_LOCAL_PROFILE_ARG.into(),
+            SPRING_APP_DEV_PROFILE_ARG.into(),
         ];
         available_scripts.push(ScriptOption {
-            name: "java -jar (local)".into(),
+            name: "java -jar (dev)".into(),
             command: "java".into(),
             args: jar_args.clone(),
             preview: format!("java {}", jar_args.join(" ")),
@@ -674,14 +677,14 @@ fn scan_java_jar_project(
     let args = vec![
         "-jar".into(),
         primary_jar,
-        SPRING_APP_LOCAL_PROFILE_ARG.into(),
+        SPRING_APP_DEV_PROFILE_ARG.into(),
     ];
     let available_scripts: Vec<ScriptOption> = jars
         .into_iter()
         .map(|jar| {
-            let jar_args = vec!["-jar".into(), jar.clone(), SPRING_APP_LOCAL_PROFILE_ARG.into()];
+            let jar_args = vec!["-jar".into(), jar.clone(), SPRING_APP_DEV_PROFILE_ARG.into()];
             ScriptOption {
-                name: format!("java -jar {} (local)", jar),
+                name: format!("java -jar {} (dev)", jar),
                 command: "java".into(),
                 args: jar_args.clone(),
                 preview: format!("java {}", jar_args.join(" ")),
@@ -924,7 +927,7 @@ mod tests {
             vec![
                 "bootRun",
                 "--no-daemon",
-                "--args=--spring.profiles.active=local"
+                "--args=--spring.profiles.active=dev"
             ]
         );
         assert_eq!(g.expected_port, Some(8080));
@@ -957,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn test_java_spring_boot_local_profile_prefill() {
+    fn test_java_spring_boot_dev_profile_prefill() {
         // 1. Maven Spring Boot (direct pom.xml reference + built target jar)
         let mdir = tempfile::tempdir().unwrap();
         fs::write(
@@ -975,7 +978,7 @@ mod tests {
         assert_eq!(m.detected_manager.as_deref(), Some("mvnw"));
         assert_eq!(
             m.args,
-            vec!["spring-boot:run", "-Dspring-boot.run.profiles=local"]
+            vec!["spring-boot:run", "-Dspring-boot.run.profiles=dev"]
         );
         assert_eq!(m.expected_port, Some(8080));
         assert!(m.available_scripts.iter().any(|s| {
@@ -984,11 +987,11 @@ mod tests {
                     == vec![
                         "-jar",
                         "target\\order-service.jar",
-                        "--spring.profiles.active=local",
+                        "--spring.profiles.active=dev",
                     ]
         }));
 
-        // 2. Maven multi-module Spring Boot child (spring-boot declared in parent, detected via application.yml)
+        // 2. Maven multi-module Spring Boot child (spring-boot declared in parent, detected via application-dev.yml)
         let child_dir = tempfile::tempdir().unwrap();
         fs::write(
             child_dir.path().join("pom.xml"),
@@ -1002,14 +1005,14 @@ mod tests {
                 .join("src")
                 .join("main")
                 .join("resources")
-                .join("application-local.yml"),
+                .join("application-dev.yml"),
             "server:\n  port: 8081\n",
         )
         .unwrap();
         let child = scan_project_dir(child_dir.path()).unwrap();
         assert_eq!(
             child.args,
-            vec!["spring-boot:run", "-Dspring-boot.run.profiles=local"]
+            vec!["spring-boot:run", "-Dspring-boot.run.profiles=dev"]
         );
         assert_eq!(child.expected_port, Some(8080));
 
@@ -1021,7 +1024,7 @@ mod tests {
         assert_eq!(pm.expected_port, None);
         assert_eq!(
             pm.available_scripts[0].args,
-            vec!["spring-boot:run", "-Dspring-boot.run.profiles=local"]
+            vec!["spring-boot:run", "-Dspring-boot.run.profiles=dev"]
         );
 
         // 4. Gradle with build/libs jar option
@@ -1040,7 +1043,7 @@ mod tests {
             vec![
                 "bootRun",
                 "--no-daemon",
-                "--args=--spring.profiles.active=local",
+                "--args=--spring.profiles.active=dev",
             ]
         );
         assert!(g.available_scripts.iter().any(|s| {
@@ -1049,7 +1052,7 @@ mod tests {
                     == vec![
                         "-jar",
                         "build\\libs\\api-0.1.0.jar",
-                        "--spring.profiles.active=local",
+                        "--spring.profiles.active=dev",
                     ]
         }));
 
@@ -1065,13 +1068,13 @@ mod tests {
         assert_eq!(j.command, "java");
         assert_eq!(
             j.args,
-            vec!["-jar", "billing.jar", "--spring.profiles.active=local"]
+            vec!["-jar", "billing.jar", "--spring.profiles.active=dev"]
         );
         assert_eq!(j.expected_port, None);
         assert_eq!(j.available_scripts.len(), 2);
         assert_eq!(
             j.available_scripts[1].args,
-            vec!["-jar", "gateway.jar", "--spring.profiles.active=local"]
+            vec!["-jar", "gateway.jar", "--spring.profiles.active=dev"]
         );
 
         // Standalone JAR directory with Spring config infers port 8080
