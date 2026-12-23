@@ -236,7 +236,7 @@ export class VaultDrawerView {
 
   private filterEnv = "all";
   private query = "";
-  private revealedPasswords = new Map<string, string>();
+  private hiddenPasswordIds = new Set<string>();
   private editingId: string | null = null;
   private busy = false;
   private draggedId: string | null = null;
@@ -249,7 +249,7 @@ export class VaultDrawerView {
     this.bindEvents();
 
     store.onSelection(() => {
-      this.revealedPasswords.clear();
+      this.hiddenPasswordIds.clear();
       this.editingId = null;
       this.syncHeaderBadge();
       if (this.open) {
@@ -328,16 +328,6 @@ export class VaultDrawerView {
       ev.preventDefault();
       void this.handleQuickAddSubmit();
     });
-
-    // Clear revealed plaintext passwords when window loses focus
-    window.addEventListener("blur", () => {
-      if (this.revealedPasswords.size > 0) {
-        this.revealedPasswords.clear();
-        if (this.open && !this.editingId) {
-          this.renderList();
-        }
-      }
-    });
   }
 
   isOpen(): boolean {
@@ -370,7 +360,7 @@ export class VaultDrawerView {
     if (!this.open) return;
     this.open = false;
     this.editingId = null;
-    this.revealedPasswords.clear();
+    this.hiddenPasswordIds.clear();
     this.scrimEl.classList.add("is-hidden");
     this.drawerEl.classList.remove("is-open");
     this.drawerEl.setAttribute("aria-hidden", "true");
@@ -490,7 +480,9 @@ export class VaultDrawerView {
     openUrlAfter = false
   ): Promise<void> {
     try {
-      const secret = await api.vaultRevealPassword(project.id, entry.id);
+      const secret = entry.hasPassword
+        ? entry.password || (await api.vaultRevealPassword(project.id, entry.id))
+        : "";
       if (!secret) {
         showToast({ kind: "warn", title: "该账号未设置密码", message: entry.role }, 1800);
       } else {
@@ -531,19 +523,24 @@ export class VaultDrawerView {
     }
   }
 
-  private async toggleRevealPassword(project: ProjectConfig, entry: VaultEntryMeta): Promise<void> {
-    if (this.revealedPasswords.has(entry.id)) {
-      this.revealedPasswords.delete(entry.id);
+  private async toggleHidePassword(project: ProjectConfig, entry: VaultEntryMeta): Promise<void> {
+    if (this.hiddenPasswordIds.has(entry.id)) {
+      this.hiddenPasswordIds.delete(entry.id);
+      if (entry.hasPassword && !entry.password) {
+        try {
+          const secret = await api.vaultRevealPassword(project.id, entry.id);
+          this.entries = this.entries.map((e) =>
+            e.id === entry.id ? { ...e, password: secret } : e
+          );
+        } catch (err) {
+          showToast({ kind: "error", title: "解密密码失败", message: String(err) });
+        }
+      }
       this.renderList();
       return;
     }
-    try {
-      const secret = await api.vaultRevealPassword(project.id, entry.id);
-      this.revealedPasswords.set(entry.id, secret);
-      this.renderList();
-    } catch (err) {
-      showToast({ kind: "error", title: "解密密码失败", message: String(err) });
-    }
+    this.hiddenPasswordIds.add(entry.id);
+    this.renderList();
   }
 
   private async handleQuickAddSubmit(): Promise<void> {
@@ -603,7 +600,7 @@ export class VaultDrawerView {
       });
       if (editId) {
         this.entries = this.entries.map((e) => (e.id === saved.id ? saved : e));
-        this.revealedPasswords.delete(saved.id);
+        this.hiddenPasswordIds.delete(saved.id);
       } else {
         this.entries = [saved, ...this.entries];
       }
@@ -632,7 +629,7 @@ export class VaultDrawerView {
     try {
       await api.vaultDeleteEntry(project.id, entry.id);
       this.entries = this.entries.filter((e) => e.id !== entry.id);
-      this.revealedPasswords.delete(entry.id);
+      this.hiddenPasswordIds.delete(entry.id);
       if (this.entries.length > 0) {
         this.countsByProject.set(project.id, this.entries.length);
       } else {
@@ -829,19 +826,19 @@ export class VaultDrawerView {
       ops.appendChild(openBtn);
     }
 
-    const isRevealed = this.revealedPasswords.has(entry.id);
+    const isHidden = this.hiddenPasswordIds.has(entry.id);
     if (entry.hasPassword) {
       const eyeBtn = createEl("button", {
         className: "vault-mini-btn",
         attrs: {
           type: "button",
-          title: isRevealed ? "隐藏明文密码" : "查看明文密码",
-          "aria-label": isRevealed ? "隐藏明文密码" : "查看明文密码",
+          title: isHidden ? "显示明文密码" : "隐藏明文密码",
+          "aria-label": isHidden ? "显示明文密码" : "隐藏明文密码",
         },
       });
-      eyeBtn.appendChild(createEyeGlyph(isRevealed));
+      eyeBtn.appendChild(createEyeGlyph(!isHidden));
       eyeBtn.addEventListener("click", () => {
-        void this.toggleRevealPassword(project, entry);
+        void this.toggleHidePassword(project, entry);
       });
       ops.appendChild(eyeBtn);
     }
@@ -890,9 +887,9 @@ export class VaultDrawerView {
 
     const pwdText = !entry.hasPassword
       ? "（无密码）"
-      : isRevealed
-        ? this.revealedPasswords.get(entry.id) ?? ""
-        : "••••••••";
+      : isHidden
+        ? "••••••••"
+        : entry.password || "••••••••";
     const passBtn = createEl("button", {
       className: `vault-cred-chip${!entry.hasPassword ? " is-muted" : ""}`,
       attrs: {
@@ -959,7 +956,7 @@ export class VaultDrawerView {
       attrs: {
         type: "text",
         name: "role",
-        placeholder: "角色备注（如：超级管理员 / 普通测试员）",
+        placeholder: "角色名称（如：超级管理员 / 普通测试员）",
         value: existing?.role ?? "",
         autocomplete: "off",
       },
@@ -982,44 +979,20 @@ export class VaultDrawerView {
     const passInput = createEl("input", {
       className: "input input-sm vault-mono-input",
       attrs: {
-        type: "password",
+        type: "text",
         name: "password",
-        placeholder: existing ? "留空保持原密码" : "密码",
-        autocomplete: "new-password",
+        placeholder: "密码",
+        value: existing?.password ?? "",
+        autocomplete: "off",
         spellcheck: "false",
       },
     });
     credRow.append(userInput, passInput);
     form.appendChild(credRow);
 
-    const urlInput = createEl("input", {
-      className: "input input-sm",
-      attrs: {
-        type: "text",
-        name: "url",
-        placeholder: "登录地址（可选，留空自动用项目运行地址）",
-        value: existing?.url ?? "",
-        autocomplete: "off",
-        spellcheck: "false",
-      },
-    });
-    form.appendChild(urlInput);
-
-    const noteInput = createEl("input", {
-      className: "input input-sm",
-      attrs: {
-        type: "text",
-        name: "note",
-        placeholder: "说明备注（如：万能验证码 888888）",
-        value: existing?.note ?? "",
-        autocomplete: "off",
-      },
-    });
-    form.appendChild(noteInput);
-
     const actions = createEl("div", { className: "vault-edit-actions" });
     const cancelBtn = createEl("button", {
-      className: "btn btn-ghost btn-xs",
+      className: "btn btn-secondary btn-sm",
       text: "取消",
       attrs: { type: "button" },
     });
@@ -1029,7 +1002,7 @@ export class VaultDrawerView {
     });
 
     const saveBtn = createEl("button", {
-      className: "btn btn-primary btn-xs",
+      className: "btn btn-primary btn-sm",
       text: "保存",
       attrs: { type: "submit" },
     });
@@ -1044,19 +1017,18 @@ export class VaultDrawerView {
         return;
       }
       const rawPwd = passInput.value;
-      const passwordParam: string | null = existing
-        ? rawPwd.length > 0
-          ? rawPwd
-          : null
-        : rawPwd;
+      const passwordParam: string | null =
+        existing && existing.hasPassword && !existing.password && rawPwd.length === 0
+          ? null
+          : rawPwd;
 
       void this.handleUpsertSubmit(project, existing?.id ?? null, {
         role: roleInput.value.trim() || "测试账号",
         username,
         password: passwordParam,
         env: envSelect.value,
-        url: urlInput.value.trim(),
-        note: noteInput.value.trim(),
+        url: existing?.url ?? "",
+        note: existing?.note ?? "",
       });
     });
 

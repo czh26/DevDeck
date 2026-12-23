@@ -412,6 +412,7 @@ export interface VaultEntryMeta {
   projectId: string;
   role: string;
   username: string;
+  password: string;
   hasPassword: boolean;
   env: VaultEnvTag | string;
   url: string;

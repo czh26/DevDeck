@@ -56,8 +56,9 @@ pub struct StoredVaultEntry {
     pub updated_at_ms: i64,
 }
 
-/// Masked credential metadata returned to the frontend list view.
-/// Plaintext passwords are NEVER included in list responses.
+/// Credential metadata returned to the frontend list view.
+/// Passwords remain encrypted via Windows DPAPI in `vault.json` at rest
+/// and are decrypted on demand for local display in the vault drawer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultEntryMeta {
@@ -65,6 +66,7 @@ pub struct VaultEntryMeta {
     pub project_id: String,
     pub role: String,
     pub username: String,
+    pub password: String,
     pub has_password: bool,
     pub env: String,
     pub url: String,
@@ -75,11 +77,17 @@ pub struct VaultEntryMeta {
 
 impl StoredVaultEntry {
     fn to_meta(&self, project_id: &str) -> VaultEntryMeta {
+        let password = if self.password_enc.is_empty() {
+            String::new()
+        } else {
+            decrypt_secret(&self.password_enc).unwrap_or_default()
+        };
         VaultEntryMeta {
             id: self.id.clone(),
             project_id: project_id.to_string(),
             role: self.role.clone(),
             username: self.username.clone(),
+            password,
             has_password: !self.password_enc.is_empty(),
             env: self.env.clone(),
             url: self.url.clone(),
@@ -146,14 +154,13 @@ impl VaultManager {
             .collect()
     }
 
-    /// List masked credential entries for a single project.
+    /// List credential entries for a single project (decrypted on demand from DPAPI storage).
     pub fn list_entries(&self, project_id: &str) -> Vec<VaultEntryMeta> {
-        let guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .projects
-            .get(project_id)
-            .map(|list| list.iter().map(|e| e.to_meta(project_id)).collect())
-            .unwrap_or_default()
+        let entries = {
+            let guard = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            guard.projects.get(project_id).cloned().unwrap_or_default()
+        };
+        entries.iter().map(|e| e.to_meta(project_id)).collect()
     }
 
     /// On-demand decrypt a single credential's password via DPAPI.
@@ -648,6 +655,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(e1.has_password, true);
+        assert_eq!(e1.password, "Secret#1");
+        assert_eq!(e2.password, "Pass#2");
         assert_eq!(e2.env, "test");
         assert_eq!(vm.get_counts().get("proj_1"), Some(&2));
 
@@ -655,7 +664,9 @@ mod tests {
         let listed = vm.list_entries("proj_1");
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].id, e2.id);
+        assert_eq!(listed[0].password, "Pass#2");
         assert_eq!(listed[1].id, e1.id);
+        assert_eq!(listed[1].password, "Secret#1");
 
         // Edit without password keeps existing secret intact
         let edited = vm
@@ -674,6 +685,7 @@ mod tests {
             .unwrap();
         assert_eq!(edited.role, "总管理员");
         assert_eq!(edited.env, "staging");
+        assert_eq!(edited.password, "Secret#1");
         assert_eq!(vm.reveal_password("proj_1", &e1.id).unwrap(), "Secret#1");
 
         // Reorder entries

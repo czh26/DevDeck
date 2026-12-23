@@ -611,7 +611,10 @@ async fn vault_list_entries(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<VaultEntryMeta>, String> {
-    Ok(state.vault.list_entries(&project_id))
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.list_entries(&project_id))
+        .await
+        .map_err(|e| format!("读取密码库任务异常: {}", e))
 }
 
 #[tauri::command]
