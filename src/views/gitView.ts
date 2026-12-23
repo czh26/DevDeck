@@ -2740,7 +2740,6 @@ export class GitView {
         },
       });
 
-      const main = createEl("div", { className: "git-commit-main" });
       const content = createEl("div", { className: "git-commit-content" });
 
       if (commit.refs.length > 0 || row.isUnpushed) {
@@ -2777,35 +2776,7 @@ export class GitView {
         })
       );
 
-      const meta = createEl("div", { className: "git-commit-meta" });
-      meta.appendChild(
-        createEl("span", {
-          className: "git-commit-author",
-          text: commit.author,
-        })
-      );
-      meta.appendChild(
-        createEl("span", {
-          className: "git-commit-time",
-          text: commit.relativeTime,
-        })
-      );
-      meta.appendChild(
-        createEl("button", {
-          className: "git-commit-hash",
-          text: commit.shortHash,
-          attrs: {
-            type: "button",
-            title: `复制提交哈希 ${commit.shortHash}`,
-            "data-graph-action": "copy-hash",
-            "data-commit-hash": commit.shortHash,
-          },
-        })
-      );
-
-      main.appendChild(content);
-      main.appendChild(meta);
-      el.appendChild(main);
+      el.appendChild(content);
 
       if (row.isHead && this.canMutateHeadCommit(snapshot.summary)) {
         el.appendChild(
@@ -3056,15 +3027,6 @@ export class GitView {
     if (action === "undo-last-commit") {
       ev.stopPropagation();
       await this.triggerUndoLastCommit();
-      return;
-    }
-
-    if (action === "copy-hash") {
-      ev.stopPropagation();
-      const hash = actionEl.dataset.commitHash;
-      if (hash && (await copyToClipboard(hash))) {
-        showToast({ kind: "success", title: "已复制提交哈希", message: hash }, 1800);
-      }
       return;
     }
 
@@ -3463,7 +3425,7 @@ export class GitView {
   private bindCommitTooltip(): void {
     this.graphBodyEl.addEventListener("mousemove", (ev) => {
       const target = ev.target as HTMLElement | null;
-      if (target?.closest(".git-commit-hash, .git-undo-commit-btn")) {
+      if (target?.closest(".git-undo-commit-btn")) {
         this.hideCommitTooltip();
         return;
       }

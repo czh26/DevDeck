@@ -3808,7 +3808,6 @@ body.git-resizing * {
 
 .git-commit-row {
   --git-row-bg: transparent;
-  --git-row-fade-bg: var(--bg-canvas);
   height: 32px;
   padding-left: calc(var(--git-graph-w, 42px) + 6px);
   padding-right: 14px;
@@ -3824,56 +3823,39 @@ body.git-resizing * {
 
 .git-commit-row.is-head {
   --git-row-bg: color-mix(in srgb, var(--text-primary) 3.6%, var(--bg-canvas));
-  --git-row-fade-bg: var(--git-row-bg);
 }
 
 .git-commit-row.is-unpushed {
   --git-row-bg: color-mix(in srgb, var(--git-untracked) 5.5%, var(--bg-canvas));
-  --git-row-fade-bg: var(--git-row-bg);
   border-left-color: var(--git-untracked);
 }
 
 .git-commit-row:hover {
   --git-row-bg: color-mix(in srgb, var(--text-primary) 6%, var(--bg-canvas));
-  --git-row-fade-bg: var(--git-row-bg);
 }
 
 .git-commit-row.is-head:hover {
   --git-row-bg: color-mix(in srgb, var(--text-primary) 7%, var(--bg-canvas));
-  --git-row-fade-bg: var(--git-row-bg);
 }
 
 .git-commit-row.is-unpushed:hover {
   --git-row-bg: color-mix(in srgb, var(--git-untracked) 10%, var(--bg-canvas));
-  --git-row-fade-bg: var(--git-row-bg);
 }
 
 .git-commit-row.is-selected,
 .git-commit-row.is-selected:hover {
   --git-row-bg: var(--accent-soft);
-  --git-row-fade-bg: var(--accent-soft);
   border-left-color: var(--accent-bar);
 }
 
 /* Calm Neutral Working Tree Virtual Row (zero loud yellow/green wash) */
 .git-commit-row.is-worktree {
   --git-row-bg: var(--git-worktree-row-bg);
-  --git-row-fade-bg: var(--bg-canvas);
   border-left-color: transparent;
 }
 
 .git-commit-row.is-worktree:hover {
   --git-row-bg: var(--bg-hover);
-}
-
-.git-commit-main {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  overflow: hidden;
 }
 
 .git-commit-content {
@@ -4010,54 +3992,6 @@ body.git-resizing * {
   background: var(--git-staged-bg);
 }
 
-/* Hover / Selected Fade-In Commit Metadata Overlay (Zero Static Crowding) */
-.git-commit-meta {
-  position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  z-index: 3;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-left: 28px;
-  font-size: 11px;
-  color: var(--text-muted);
-  background: linear-gradient(
-    to right,
-    color-mix(in srgb, var(--git-row-fade-bg) 0%, transparent) 0px,
-    var(--git-row-fade-bg) 24px,
-    var(--git-row-fade-bg) 100%
-  );
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
-}
-
-.git-commit-row:hover .git-commit-meta,
-.git-commit-row:focus-within .git-commit-meta,
-.git-commit-row.is-selected .git-commit-meta {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.git-commit-row.is-selected .git-commit-meta,
-.git-commit-row.is-selected .git-commit-author,
-.git-commit-row.is-selected .git-commit-hash {
-  color: var(--accent-soft-subtext);
-}
-
-.git-commit-row.is-selected .git-commit-hash {
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-}
-
-.git-commit-row.is-selected .git-commit-hash:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
-}
-
 /* Calm Monochrome Ghost Undo Button for Unpushed HEAD (>= 22px Hit Target) */
 .git-undo-commit-btn {
   display: inline-flex;
@@ -4081,41 +4015,6 @@ body.git-resizing * {
   background: var(--git-unstaged-bg);
   border-color: var(--git-unstaged-border);
   color: var(--git-unstaged);
-}
-
-.git-commit-author {
-  min-width: 0;
-  max-width: 84px;
-  flex-shrink: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-muted);
-}
-
-.git-commit-time {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.git-commit-hash {
-  flex-shrink: 0;
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid transparent;
-  background: var(--pill-neutral-bg);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
-}
-
-.git-commit-hash:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-  background: var(--bg-hover);
 }
 
 /* Theme-Matched Morandi Commit Hover Card (Replaces Native OS Tooltip) */
