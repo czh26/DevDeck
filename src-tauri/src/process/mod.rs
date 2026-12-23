@@ -70,6 +70,8 @@ pub struct ProjectRuntimeState {
     pub pending_conflict: Option<PortConflict>,
     pub log_line_count: usize,
     pub build_progress: Option<BuildProgress>,
+    #[serde(default)]
+    pub node_version: Option<String>,
 }
 
 impl ProjectRuntimeState {
@@ -88,6 +90,7 @@ impl ProjectRuntimeState {
             pending_conflict: None,
             log_line_count: 0,
             build_progress: None,
+            node_version: None,
         }
     }
 }
@@ -218,6 +221,8 @@ pub struct ProcessManager {
     ctrl_c_helper_override: StdMutex<Option<PathBuf>>,
     /// Per-repository exclusive async lock serializing all Git write/network mutations.
     git_repo_locks: StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    /// Active `nvm install` version tags to prevent duplicate concurrent installs.
+    node_install_locks: StdMutex<HashSet<String>>,
 }
 
 impl ProcessManager {
@@ -253,6 +258,7 @@ impl ProcessManager {
             last_tray_counts: StdMutex::new(None),
             ctrl_c_helper_override: StdMutex::new(None),
             git_repo_locks: StdMutex::new(HashMap::new()),
+            node_install_locks: StdMutex::new(HashSet::new()),
         })
     }
 
@@ -678,29 +684,49 @@ impl ProcessManager {
             }
         }
 
-        // Validate cwd, refresh registry environment & resolve command off the async worker pool
+        // Validate cwd, resolve per-project Node version, refresh registry environment & resolve command off the async worker pool
         let cfg_for_resolve = project_cfg.clone();
         let inject_env = settings.inject_fullstack_env;
-        let (cwd, fresh_env, resolved) = tokio::task::spawn_blocking(move || {
+        let resolve_outcome = tokio::task::spawn_blocking(move || {
             let cwd = PathBuf::from(&cfg_for_resolve.cwd);
             if !cwd.is_dir() {
                 return Err(format!("项目目录不存在: {}", cwd.display()));
             }
+            let effective = crate::node_env::resolve_effective_paths_strict(&cfg_for_resolve)?;
             let fresh_env = build_fresh_project_env(
-                &cfg_for_resolve.extra_paths,
+                &effective.extra_paths,
                 &cfg_for_resolve.env,
                 inject_env,
             );
+            let missing_mgr = effective.injected_node_dir.as_deref().and_then(|node_dir| {
+                crate::node_env::check_missing_node_manager(&cfg_for_resolve, node_dir, &fresh_env)
+            });
             let resolved = resolve_command(
                 &cfg_for_resolve.command,
                 &cfg_for_resolve.args,
                 &cwd,
                 &fresh_env,
             )?;
-            Ok((cwd, fresh_env, resolved))
+            Ok((
+                cwd,
+                fresh_env,
+                resolved,
+                effective.active_node_version,
+                effective.injected_node_dir.is_some(),
+                missing_mgr,
+            ))
         })
         .await
-        .map_err(|e| format!("解析启动环境任务异常: {}", e))??;
+        .map_err(|e| format!("解析启动环境任务异常: {}", e))?;
+
+        let (cwd, fresh_env, resolved, active_node_version, node_injected, missing_mgr) =
+            match resolve_outcome {
+                Ok(v) => v,
+                Err(err) => {
+                    self.push_system_log(project_id, format!("✖ 启动失败: {}", err));
+                    return Err(err);
+                }
+            };
 
         let is_frontend_like = is_likely_frontend_dev_command(&project_cfg);
 
@@ -732,6 +758,7 @@ impl ProcessManager {
             entry.state.lan_reachable = false;
             entry.state.port_shifted = false;
             entry.state.pending_conflict = None;
+            entry.state.node_version = active_node_version.clone();
             entry.state.build_progress = if is_frontend_like {
                 Some(BuildProgress {
                     phase: "building".into(),
@@ -744,6 +771,30 @@ impl ProcessManager {
             };
             entry.run_generation
         };
+
+        if node_injected {
+            if let Some(ref ver) = active_node_version {
+                self.push_system_log(project_id, format!("⬢ Node 环境: v{}（按项目隔离）", ver));
+            }
+        }
+        if let Some(ref mgr) = missing_mgr {
+            let ver_label = active_node_version.as_deref().unwrap_or("?");
+            self.push_system_log(
+                project_id,
+                format!(
+                    "⚠ 当前 Node v{} 中未找到 {}（可能缺失或会误用全局版本），可在顶部 Node 菜单启用 Corepack 或执行 npm i -g {}",
+                    ver_label, mgr, mgr
+                ),
+            );
+            self.emit_toast(
+                "warn",
+                format!("Node 版本缺少 {}", mgr),
+                format!(
+                    "当前项目指定的 Node v{} 中未检测到 {}，可在顶部 Node 菜单启用 Corepack 或手动安装",
+                    ver_label, mgr
+                ),
+            );
+        }
 
         self.push_system_log(
             project_id,
@@ -920,6 +971,7 @@ impl ProcessManager {
             entry.state.access_url = None;
             entry.state.lan_reachable = false;
             entry.state.port_shifted = false;
+            entry.state.node_version = None;
             entry.build_awaiting_completion = false;
             entry.build_100_fallback_armed = false;
             entry.browser_open_scheduled_ready = false;
@@ -1751,14 +1803,19 @@ impl ProcessManager {
         );
 
         let cwd = PathBuf::from(&project_cfg.cwd);
-        let extra_paths = project_cfg.extra_paths.clone();
+        let project_cfg_clone = project_cfg.clone();
         let proj_env = project_cfg.env.clone();
         let stop_prog = stop_cmd.program.clone();
         let stop_args = stop_cmd.args.clone();
         let helper_override = self.ctrl_c_helper_override.lock().unwrap().clone();
 
         let spawn_outcome = tokio::task::spawn_blocking(move || {
-            let env = build_fresh_project_env(&extra_paths, &proj_env, inject_fullstack_env);
+            let effective = crate::node_env::resolve_effective_paths_lenient(&project_cfg_clone);
+            let env = build_fresh_project_env(
+                &effective.extra_paths,
+                &proj_env,
+                inject_fullstack_env,
+            );
             let resolved = resolve_command(&stop_prog, &stop_args, &cwd, &env)
                 .map_err(|e| format!("⚠ 解析自定义停止命令失败: {}", e))?;
             spawn_in_job(&resolved, &cwd, &env, helper_override)
@@ -2634,21 +2691,325 @@ impl ProcessManager {
         .await
     }
 
+    pub(crate) async fn load_project_fs_context_with_node(
+        &self,
+        project_id: &str,
+    ) -> Result<
+        (
+            PathBuf,
+            Vec<String>,
+            std::collections::BTreeMap<String, String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let proj = {
+            let cfg = self.config.read().await;
+            cfg.projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .cloned()
+                .ok_or_else(|| format!("未找到项目 {}", project_id))?
+        };
+        tokio::task::spawn_blocking(move || {
+            let effective = crate::node_env::resolve_effective_paths_lenient(&proj);
+            (
+                PathBuf::from(&proj.cwd),
+                effective.extra_paths,
+                proj.env,
+                effective.warning,
+            )
+        })
+        .await
+        .map_err(|e| format!("解析项目 Node 环境任务异常: {}", e))
+    }
+
     pub(crate) async fn load_project_fs_context(
         &self,
         project_id: &str,
     ) -> Result<(PathBuf, Vec<String>, std::collections::BTreeMap<String, String>), String> {
-        let cfg = self.config.read().await;
-        let proj = cfg
-            .projects
-            .iter()
-            .find(|p| p.id == project_id)
-            .ok_or_else(|| format!("未找到项目 {}", project_id))?;
-        Ok((
-            PathBuf::from(&proj.cwd),
-            proj.extra_paths.clone(),
-            proj.env.clone(),
-        ))
+        let (cwd, extra_paths, env, _warning) =
+            self.load_project_fs_context_with_node(project_id).await?;
+        Ok((cwd, extra_paths, env))
+    }
+
+    pub async fn resolve_project_node(
+        &self,
+        project_id: &str,
+    ) -> Result<crate::node_env::ProjectNodeResolution, String> {
+        let proj = {
+            let cfg = self.config.read().await;
+            cfg.projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .cloned()
+                .ok_or_else(|| format!("未找到项目 {}", project_id))?
+        };
+        tokio::task::spawn_blocking(move || crate::node_env::resolve_project_node(&proj))
+            .await
+            .map_err(|e| format!("解析项目 Node 版本任务异常: {}", e))
+    }
+
+    pub async fn install_node_version(
+        self: &Arc<Self>,
+        version: String,
+        project_id: Option<String>,
+    ) -> Result<String, String> {
+        let clean = version
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .to_string();
+        if !crate::node_env::is_valid_nvm_install_arg(&clean) {
+            return Err(format!("无效的 Node 版本参数: {}", version));
+        }
+
+        {
+            let mut locks = self.node_install_locks.lock().unwrap();
+            if !locks.insert(clean.clone()) {
+                return Err(format!("Node {} 正在安装中，请稍候", clean));
+            }
+        }
+
+        struct InstallGuard {
+            pm: Arc<ProcessManager>,
+            key: String,
+        }
+        impl Drop for InstallGuard {
+            fn drop(&mut self) {
+                self.pm.node_install_locks.lock().unwrap().remove(&self.key);
+            }
+        }
+        let guard = InstallGuard {
+            pm: Arc::clone(self),
+            key: clean.clone(),
+        };
+
+        let pm = Arc::clone(self);
+        let ver_arg = clean.clone();
+        let pid_opt = project_id.clone();
+
+        let result = tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, BufReader};
+            use std::process::{Command, Stdio};
+
+            let base_env = crate::node_env::fresh_base_env();
+            let nvm_exe = crate::node_env::find_nvm_exe(&base_env).ok_or_else(|| {
+                "未检测到 nvm-windows（nvm.exe），请先安装 nvm-windows".to_string()
+            })?;
+
+            if let Some(ref pid) = pid_opt {
+                pm.push_system_log(
+                    pid,
+                    format!("⬇ 正在安装 Node {} (nvm install {})...", ver_arg, ver_arg),
+                );
+            }
+
+            let mut cmd = Command::new(&nvm_exe);
+            cmd.arg("install")
+                .arg(&ver_arg)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env_clear()
+                .envs(base_env.iter());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("启动 nvm install 失败: {}", e))?;
+
+            let tail_lines = Arc::new(StdMutex::new(Vec::<String>::new()));
+
+            let spawn_reader = |stream: Box<dyn std::io::Read + Send>,
+                                pm_r: Arc<ProcessManager>,
+                                pid_r: Option<String>,
+                                tail_r: Arc<StdMutex<Vec<String>>>| {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut buf = Vec::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_until(b'\n', &mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                let line = crate::node_env::decode_console_line(&buf);
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                if let Some(ref pid) = pid_r {
+                                    pm_r.push_system_log(pid, format!("[nvm] {}", trimmed));
+                                }
+                                let mut t = tail_r.lock().unwrap();
+                                if t.len() >= 12 {
+                                    t.remove(0);
+                                }
+                                t.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                })
+            };
+
+            let stdout_handle = child.stdout.take().map(|s| {
+                spawn_reader(Box::new(s), Arc::clone(&pm), pid_opt.clone(), Arc::clone(&tail_lines))
+            });
+            let stderr_handle = child.stderr.take().map(|s| {
+                spawn_reader(Box::new(s), Arc::clone(&pm), pid_opt.clone(), Arc::clone(&tail_lines))
+            });
+
+            let status = child
+                .wait()
+                .map_err(|e| format!("等待 nvm install 退出失败: {}", e))?;
+
+            if let Some(h) = stdout_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+
+            if status.success() {
+                if let Some(ref pid) = pid_opt {
+                    pm.push_system_log(pid, format!("✓ Node {} 安装完成", ver_arg));
+                }
+                Ok(ver_arg)
+            } else {
+                let tail = tail_lines.lock().unwrap().join(" | ");
+                let err_msg = if tail.is_empty() {
+                    format!("nvm install {} 失败（退出码 {:?}）", ver_arg, status.code())
+                } else {
+                    format!("nvm install {} 失败: {}", ver_arg, tail)
+                };
+                if let Some(ref pid) = pid_opt {
+                    pm.push_system_log(pid, format!("✖ {}", err_msg));
+                }
+                Err(err_msg)
+            }
+        })
+        .await
+        .map_err(|e| format!("安装 Node 任务异常: {}", e));
+
+        drop(guard);
+        result?
+    }
+
+    pub async fn enable_corepack_for_project(
+        self: &Arc<Self>,
+        project_id: &str,
+    ) -> Result<String, String> {
+        let proj = {
+            let cfg = self.config.read().await;
+            cfg.projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .cloned()
+                .ok_or_else(|| format!("未找到项目 {}", project_id))?
+        };
+        let pm = Arc::clone(self);
+        let pid = project_id.to_string();
+
+        tokio::task::spawn_blocking(move || {
+            use std::process::{Command, Stdio};
+
+            let cwd = PathBuf::from(&proj.cwd);
+            let effective = crate::node_env::resolve_effective_paths_strict(&proj)?;
+            let fresh_env =
+                build_fresh_project_env(&effective.extra_paths, &proj.env, false);
+
+            let corepack_cmd = if let Some(ref node_dir) = effective.injected_node_dir {
+                let local_cmd = node_dir.join("corepack.cmd");
+                let local_exe = node_dir.join("corepack.exe");
+                if local_cmd.is_file() {
+                    local_cmd
+                } else if local_exe.is_file() {
+                    local_exe
+                } else {
+                    resolve_command("corepack", &[], &cwd, &fresh_env)
+                        .map_err(|_| {
+                            "当前 Node 版本未内置 Corepack（请确认 Node >= 16.9 或手动执行 npm i -g pnpm / yarn）".to_string()
+                        })?
+                        .application
+                }
+            } else {
+                resolve_command("corepack", &[], &cwd, &fresh_env)
+                    .map_err(|_| {
+                        "未在 PATH 中找到 Corepack（请手动执行 npm i -g pnpm / yarn）".to_string()
+                    })?
+                    .application
+            };
+
+            let ver_label = effective
+                .active_node_version
+                .clone()
+                .unwrap_or_else(|| "system".into());
+            pm.push_system_log(
+                &pid,
+                format!("⚡ 正在为 Node v{} 执行 corepack enable...", ver_label),
+            );
+
+            let mut cmd = if corepack_cmd
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+            {
+                let mut c = Command::new("cmd.exe");
+                c.arg("/d").arg("/s").arg("/c").arg(&corepack_cmd).arg("enable");
+                c
+            } else {
+                let mut c = Command::new(&corepack_cmd);
+                c.arg("enable");
+                c
+            };
+
+            if let Some(ref node_dir) = effective.injected_node_dir {
+                cmd.arg("--install-directory").arg(node_dir);
+            }
+            if cwd.is_dir() {
+                cmd.current_dir(&cwd);
+            }
+            cmd.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env_clear()
+                .envs(fresh_env.iter());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+
+            let output = cmd
+                .output()
+                .map_err(|e| format!("执行 corepack enable 失败: {}", e))?;
+
+            let out_text = crate::node_env::decode_console_line(&output.stdout);
+            let err_text = crate::node_env::decode_console_line(&output.stderr);
+            if !out_text.trim().is_empty() {
+                pm.push_system_log(&pid, format!("[corepack] {}", out_text.trim()));
+            }
+            if !err_text.trim().is_empty() {
+                pm.push_system_log(&pid, format!("[corepack] {}", err_text.trim()));
+            }
+
+            if output.status.success() {
+                let msg = format!("已为 Node v{} 启用 Corepack", ver_label);
+                pm.push_system_log(&pid, format!("✓ {}", msg));
+                Ok(msg)
+            } else {
+                let msg = if !err_text.trim().is_empty() {
+                    format!("corepack enable 失败: {}", err_text.trim())
+                } else {
+                    format!("corepack enable 失败（退出码 {:?}）", output.status.code())
+                };
+                pm.push_system_log(&pid, format!("✖ {}", msg));
+                Err(msg)
+            }
+        })
+        .await
+        .map_err(|e| format!("启用 Corepack 任务异常: {}", e))?
     }
 
     fn ensure_entry_lock(

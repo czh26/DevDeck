@@ -26,6 +26,8 @@ pub struct ScannedProject {
     pub stop_command: Option<StopCommand>,
     pub expected_port: Option<u16>,
     pub available_scripts: Vec<ScriptOption>,
+    #[serde(default)]
+    pub detected_node_version: Option<crate::node_env::DetectedNodeSpec>,
 }
 
 const MAX_MONOREPO_UPWARD_DEPTH: usize = 4;
@@ -127,6 +129,7 @@ pub fn scan_project_dir(path: &Path) -> Result<ScannedProject, String> {
         stop_command: None,
         expected_port: None,
         available_scripts: Vec::new(),
+        detected_node_version: None,
     })
 }
 
@@ -278,6 +281,7 @@ fn scan_node_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProje
         stop_command: None,
         expected_port,
         available_scripts,
+        detected_node_version: crate::node_env::detect_spec(dir),
     }
 }
 
@@ -375,6 +379,7 @@ fn scan_rust_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProje
         stop_command: None,
         expected_port: None,
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -439,6 +444,7 @@ fn scan_go_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProject
         stop_command: None,
         expected_port: None,
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -569,6 +575,7 @@ fn scan_maven_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedProj
         stop_command: None,
         expected_port: if is_spring { Some(8080) } else { None },
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -664,6 +671,7 @@ fn scan_gradle_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
         stop_command: None,
         expected_port: if is_spring { Some(8080) } else { None },
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -708,6 +716,7 @@ fn scan_java_jar_project(
         stop_command: None,
         expected_port,
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -820,6 +829,7 @@ fn scan_python_project(dir: &Path, cwd: &str, fallback_name: &str) -> ScannedPro
         stop_command: None,
         expected_port,
         available_scripts,
+        detected_node_version: None,
     }
 }
 
@@ -852,6 +862,7 @@ fn scan_docker_compose(cwd: &str, fallback_name: &str) -> ScannedProject {
             args: vec!["compose".into(), "up".into()],
             preview: "docker compose up".into(),
         }],
+        detected_node_version: None,
     }
 }
 

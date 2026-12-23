@@ -95,6 +95,7 @@ child.on('exit', (code) => process.exit(code || 0));
         env: BTreeMap::new(),
         expected_port: None,
         auto_open_browser: false,
+        node_version: None,
     });
     store.save_config(&cfg).unwrap();
 
@@ -206,6 +207,7 @@ setInterval(() => {}, 60000);
         env: BTreeMap::new(),
         expected_port: None,
         auto_open_browser: false,
+        node_version: None,
     };
 
     let store = ConfigStore::with_dir(cfg_dir);
@@ -344,6 +346,7 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
         env: BTreeMap::new(),
         expected_port: Some(occupied_port),
         auto_open_browser: false,
+        node_version: None,
     });
     store.save_config(&cfg).unwrap();
 
@@ -455,6 +458,7 @@ setInterval(() => {}, 60000);
                 env: BTreeMap::new(),
                 expected_port: Some(free_port),
                 auto_open_browser: false,
+                node_version: None,
             },
             ProjectConfig {
                 id: "fe".into(),
@@ -468,6 +472,7 @@ setInterval(() => {}, 60000);
                 env: BTreeMap::new(),
                 expected_port: None,
                 auto_open_browser: false,
+                node_version: None,
             },
         ],
         groups: vec![ProjectGroup {
@@ -574,6 +579,7 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
         env: BTreeMap::new(),
         expected_port: None,
         auto_open_browser: true,
+        node_version: None,
     });
     store.save_config(&cfg).unwrap();
 
@@ -727,6 +733,7 @@ process.on('SIGINT', () => server.close(() => process.exit(0)));
             env: BTreeMap::new(),
             expected_port: None,
             auto_open_browser: true,
+            node_version: None,
         }],
         groups: vec![ProjectGroup {
             id: "grp_single".into(),

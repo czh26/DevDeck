@@ -45,6 +45,7 @@ export interface ProjectConfig {
   env: Record<string, string>;
   expectedPort: number | null;
   autoOpenBrowser: boolean;
+  nodeVersion?: string | null;
 }
 
 export interface WorkspaceConfig {
@@ -121,6 +122,7 @@ export interface ProjectRuntimeState {
   pendingConflict: PortConflict | null;
   logLineCount: number;
   buildProgress: BuildProgress | null;
+  nodeVersion: string | null;
 }
 
 export interface WorkspaceSnapshot {
@@ -136,6 +138,36 @@ export interface ScriptOption {
   preview: string;
 }
 
+export interface DetectedNodeSpec {
+  spec: string;
+  source: "nvmrc" | "node-version" | "volta" | "engines" | string;
+  file: string;
+}
+
+export interface NodeVersionsInfo {
+  provider: string;
+  nvmHome: string | null;
+  installed: string[];
+  global: string | null;
+}
+
+export interface ProjectNodeResolution {
+  isNodeProject: boolean;
+  nvmAvailable: boolean;
+  mode: "system" | "auto" | "fixed" | string;
+  spec: string | null;
+  source: "nvmrc" | "node-version" | "volta" | "engines" | string | null;
+  sourceFile: string | null;
+  detected: DetectedNodeSpec | null;
+  resolved: string | null;
+  resolvedDir: string | null;
+  installed: boolean;
+  globalVersion: string | null;
+  installTarget: string | null;
+  error: string | null;
+  missingManager: string | null;
+}
+
 export interface ScannedProject {
   name: string;
   cwd: string;
@@ -146,6 +178,7 @@ export interface ScannedProject {
   stopCommand: StopCommand | null;
   expectedPort: number | null;
   availableScripts: ScriptOption[];
+  detectedNodeVersion: DetectedNodeSpec | null;
 }
 
 export type StartResult =
@@ -349,6 +382,7 @@ export interface TerminalSessionInfo {
   running: boolean;
   elevated: boolean;
   exitCode: number | null;
+  nodeWarning?: string | null;
 }
 
 export type TerminalStreamPayload =
@@ -598,6 +632,17 @@ export const api = {
 
   killTerminal: (projectId: string) =>
     invoke<void>("kill_terminal", { projectId }),
+
+  nodeListVersions: () => invoke<NodeVersionsInfo>("node_list_versions"),
+
+  nodeResolveForProject: (projectId: string) =>
+    invoke<ProjectNodeResolution>("node_resolve_for_project", { projectId }),
+
+  nodeInstall: (version: string, projectId?: string | null) =>
+    invoke<string>("node_install", { version, projectId: projectId ?? null }),
+
+  nodeEnableCorepack: (projectId: string) =>
+    invoke<string>("node_enable_corepack", { projectId }),
 
   pickDirectory: async (): Promise<string | null> => {
     const selected = await openDialog({

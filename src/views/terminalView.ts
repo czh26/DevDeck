@@ -607,6 +607,15 @@ export class TerminalView {
       this.showTerminalSurface();
       this.syncActionButtons();
 
+      if (info.nodeWarning) {
+        term.writeln(`\r\n\x1b[33m[DevDeck] ⚠ ${info.nodeWarning}（终端已回退至系统 Node）\x1b[0m`);
+        showToast({
+          kind: "warn",
+          title: "终端 Node 版本回退",
+          message: info.nodeWarning,
+        });
+      }
+
       window.requestAnimationFrame(() => {
         if (seq !== this.attachSeq) return;
         this.fitAndSyncPtySize();
@@ -841,5 +850,5 @@ export class TerminalView {
 
 function getProjectTerminalContextKey(proj: ProjectConfig | undefined): string {
   if (!proj) return "";
-  return `${proj.id}\0${proj.cwd}\0${proj.extraPaths.join(";")}`;
+  return `${proj.id}\0${proj.cwd}\0${proj.nodeVersion ?? ""}\0${proj.extraPaths.join(";")}`;
 }

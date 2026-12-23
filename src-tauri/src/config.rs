@@ -158,6 +158,10 @@ pub struct ProjectConfig {
     pub expected_port: Option<u16>,
     #[serde(default)]
     pub auto_open_browser: bool,
+    /// Per-project Node.js version: None / "system" = follow global; "auto" = detect version file;
+    /// otherwise a version/semver spec such as "18.20.4", "18", "lts/*", ">=18 <21".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
 }
 
 fn default_stop_timeout_ms() -> u64 {
@@ -513,6 +517,7 @@ mod tests {
             env: BTreeMap::new(),
             expected_port: Some(5173),
             auto_open_browser: false,
+            node_version: None,
         });
         store.save_config(&cfg).unwrap();
 
@@ -573,6 +578,24 @@ mod tests {
         assert_eq!(parsed.groups[0].id, "grp_legacy");
         assert_eq!(parsed.groups[0].project_ids, vec!["prj_1"]);
         assert_eq!(parsed.settings.theme, DEFAULT_THEME);
+
+        // Node version field round-trip & backward compatibility
+        let legacy_proj_json = r#"{
+            "id": "prj_old",
+            "name": "legacy-node",
+            "cwd": "C:\\legacy",
+            "command": "npm",
+            "args": ["run", "dev"]
+        }"#;
+        let legacy_proj: ProjectConfig = serde_json::from_str(legacy_proj_json).unwrap();
+        assert_eq!(legacy_proj.node_version, None);
+
+        let mut pinned_proj = legacy_proj;
+        pinned_proj.node_version = Some("18.20.4".into());
+        let encoded = serde_json::to_string(&pinned_proj).unwrap();
+        assert!(encoded.contains("\"nodeVersion\":\"18.20.4\""));
+        let decoded: ProjectConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.node_version.as_deref(), Some("18.20.4"));
     }
 
     #[test]

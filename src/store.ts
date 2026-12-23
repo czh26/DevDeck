@@ -459,6 +459,7 @@ export function defaultStoppedState(id: string): ProjectRuntimeState {
     pendingConflict: null,
     logLineCount: 0,
     buildProgress: null,
+    nodeVersion: null,
   };
 }
 

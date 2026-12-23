@@ -228,7 +228,7 @@ export class SidebarView {
     meta.appendChild(
       createEl("span", {
         className: "project-card-sub",
-        text: `${project.command} ${project.args.join(" ")}`.trim(),
+        text: formatCardSubtitle(project, state),
       })
     );
     left.appendChild(meta);
@@ -283,6 +283,9 @@ export class SidebarView {
 
       const glyph = card.querySelector<HTMLElement>(".status-glyph");
       if (glyph) syncStatusGlyph(glyph, state.status);
+
+      const sub = card.querySelector<HTMLElement>(".project-card-sub");
+      if (sub) sub.textContent = formatCardSubtitle(project, state);
 
       const conflict = card.querySelector<HTMLElement>(".card-conflict-dot");
       if (conflict) {
@@ -395,6 +398,26 @@ export class SidebarView {
       store.setActiveTab("workspace");
     }
   }
+}
+
+function formatCardSubtitle(project: ProjectConfig, state: ProjectRuntimeState): string {
+  const base = `${project.command} ${project.args.join(" ")}`.trim();
+  const tag = formatNodeShortTag(project, state);
+  return tag ? `${base} · ${tag}` : base;
+}
+
+function formatNodeShortTag(project: ProjectConfig, state: ProjectRuntimeState): string {
+  if (state.nodeVersion) {
+    const m = state.nodeVersion.match(/^v?(\d+)/i);
+    if (m) return `node${m[1]}`;
+  }
+  const cfg = project.nodeVersion?.trim();
+  if (!cfg || cfg.toLowerCase() === "system") return "";
+  if (cfg.toLowerCase() === "auto") return "node auto";
+  const m = cfg.match(/(\d+)/);
+  if (m) return `node${m[1]}`;
+  if (cfg.toLowerCase().startsWith("lts")) return "node lts";
+  return `node ${cfg}`;
 }
 
 function updatePortBadge(

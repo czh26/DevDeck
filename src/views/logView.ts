@@ -438,6 +438,32 @@ export class LogView {
     });
   }
 
+  async startProjectById(projectId: string): Promise<void> {
+    await this.runProjectLifecycleOp(projectId, async () => {
+      try {
+        const res = await api.startProject(projectId, false);
+        if (res.outcome === "conflict") {
+          store.updateProjectState(res.state);
+        }
+      } catch (err) {
+        showToast({ kind: "error", title: "启动失败", message: String(err) });
+      }
+    });
+  }
+
+  async restartProjectById(projectId: string): Promise<void> {
+    await this.runProjectLifecycleOp(projectId, async () => {
+      try {
+        const res = await api.restartProject(projectId);
+        if (res.outcome === "conflict") {
+          store.updateProjectState(res.state);
+        }
+      } catch (err) {
+        showToast({ kind: "error", title: "重启失败", message: String(err) });
+      }
+    });
+  }
+
   async ensureSubscribedOnWake(): Promise<void> {
     this.subscribedProjectId = null;
     await this.syncSubscriptionForTab();

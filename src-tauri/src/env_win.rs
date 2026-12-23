@@ -1740,4 +1740,48 @@ mod tests {
         assert_eq!(env.remove("ELECTRON_RUN_AS_NODE").as_deref(), Some("1"));
         assert!(env.get("ELECTRON_RUN_AS_NODE").is_none());
     }
+
+    #[test]
+    fn test_node_dir_prepended_before_nvm_symlink_and_deduped() {
+        let base = WinEnvMap::new();
+        let snapshot = RegistryEnvSnapshot {
+            hklm: vec![RegistryEnvEntry {
+                name: "Path".into(),
+                value: "C:\\Windows\\System32;%NVM_SYMLINK%".into(),
+                is_expand_sz: true,
+            }],
+            hkcu: vec![
+                RegistryEnvEntry {
+                    name: "NVM_SYMLINK".into(),
+                    value: "C:\\nvm\\nodejs".into(),
+                    is_expand_sz: false,
+                },
+                RegistryEnvEntry {
+                    name: "Path".into(),
+                    value: "c:\\nvm\\v18.20.4\\;C:\\Users\\Alice\\.cargo\\bin".into(),
+                    is_expand_sz: false,
+                },
+            ],
+        };
+
+        let merged = build_merged_env(
+            base,
+            &snapshot,
+            &["C:\\nvm\\v18.20.4".into(), "D:\\Custom\\Bin".into()],
+            &BTreeMap::new(),
+            false,
+        );
+
+        let parts: Vec<&str> = merged.get("Path").unwrap().split(';').collect();
+        assert_eq!(
+            parts,
+            vec![
+                "C:\\nvm\\v18.20.4",
+                "D:\\Custom\\Bin",
+                "C:\\Windows\\System32",
+                "C:\\nvm\\nodejs",
+                "C:\\Users\\Alice\\.cargo\\bin",
+            ]
+        );
+    }
 }

@@ -9,6 +9,7 @@ import { byId, copyToClipboard, createEl, showToast } from "./utils/dom";
 import { normalizeExternalUrl } from "./utils/url";
 import { GitView } from "./views/gitView";
 import { LogView } from "./views/logView";
+import { NodeVersionPillView } from "./views/nodeVersionPill";
 import { PortTableView } from "./views/portTable";
 import { ModalManager } from "./views/projectModal";
 import { SidebarView } from "./views/sidebar";
@@ -64,6 +65,11 @@ async function bootstrap(): Promise<void> {
   });
   const logView = new LogView({
     onEditProject: (proj) => modals.openProjectModal(proj),
+  });
+  const nodePill = new NodeVersionPillView({
+    onEditProject: (proj) => modals.openProjectModal(proj),
+    onRestartProject: (projectId) => logView.restartProjectById(projectId),
+    onStartProject: (projectId) => logView.startProjectById(projectId),
   });
   let terminalView!: TerminalView;
   const gitView = new GitView({
@@ -220,6 +226,7 @@ async function bootstrap(): Promise<void> {
       if (store.uiState.activeTab === "ports") {
         await portTable.refresh();
       } else {
+        void nodePill.refresh(true);
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
       }
@@ -369,6 +376,7 @@ async function bootstrap(): Promise<void> {
 
     ev.preventDefault();
     closeAddMenu();
+    nodePill.closeMenu();
 
     const rawSelection = window.getSelection()?.toString() ?? "";
     const selectedText = rawSelection.trim().length > 0 ? rawSelection : null;
@@ -400,10 +408,12 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("blur", () => {
     closeContextMenu();
     closeAddMenu();
+    nodePill.closeMenu();
   });
   window.addEventListener("resize", () => {
     closeContextMenu();
     closeAddMenu();
+    nodePill.closeMenu();
   });
   document.addEventListener(
     "scroll",
@@ -460,9 +470,10 @@ async function bootstrap(): Promise<void> {
       }
     } else if (ev.key === "Escape") {
       if (modalOpen) return;
-      const hadMenuOpen = contextMenuOpen || addMenuOpen;
+      const hadMenuOpen = contextMenuOpen || addMenuOpen || nodePill.isMenuOpen();
       closeContextMenu();
       closeAddMenu();
+      nodePill.closeMenu();
       if (hadMenuOpen) return;
       if (
         target instanceof HTMLInputElement &&
@@ -513,6 +524,7 @@ async function bootstrap(): Promise<void> {
           preserveUnsavedUiState: store.getUiMutationEpoch() !== epochBefore,
         });
         await logView.ensureSubscribedOnWake();
+        void nodePill.refresh(true);
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
         void syncMaximizeState();
@@ -527,6 +539,7 @@ async function bootstrap(): Promise<void> {
     api.onWindowFocusChanged((focused) => {
       document.documentElement.classList.toggle("is-window-unfocused", !focused);
       if (focused) {
+        void nodePill.refresh(true);
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
       }

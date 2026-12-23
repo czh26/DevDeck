@@ -59,6 +59,8 @@ pub struct TerminalSessionInfo {
     pub running: bool,
     pub elevated: bool,
     pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,6 +550,7 @@ impl TerminalManager {
                 running: true,
                 elevated: true,
                 exit_code: None,
+                node_warning: None,
             });
         }
 
@@ -585,6 +588,7 @@ impl TerminalManager {
             running,
             elevated: true,
             exit_code,
+            node_warning: None,
         })
     }
 

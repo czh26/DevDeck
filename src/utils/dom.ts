@@ -80,7 +80,16 @@ export function syncStatusGlyph(el: HTMLElement, status: ProjectStatus): void {
   }
 }
 
-export function showToast(notice: ToastNoticeEvent, durationMs = 4600): void {
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
+export function showToast(
+  notice: ToastNoticeEvent,
+  durationMs = 4600,
+  action?: ToastAction
+): void {
   const stack = document.getElementById("toast-stack");
   if (!stack) return;
 
@@ -91,6 +100,21 @@ export function showToast(notice: ToastNoticeEvent, durationMs = 4600): void {
   toast.appendChild(createEl("div", { className: "toast-title", text: notice.title }));
   if (notice.message) {
     toast.appendChild(createEl("div", { className: "toast-msg", text: notice.message }));
+  }
+  if (action) {
+    const footer = createEl("div", { className: "toast-footer" });
+    const actionBtn = createEl("button", {
+      className: "btn btn-secondary btn-xs toast-action-btn",
+      text: action.label,
+      attrs: { type: "button" },
+    });
+    actionBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toast.remove();
+      void action.onClick();
+    });
+    footer.appendChild(actionBtn);
+    toast.appendChild(footer);
   }
   toast.addEventListener("click", () => toast.remove());
   stack.appendChild(toast);

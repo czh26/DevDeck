@@ -2,8 +2,10 @@ import {
   api,
   type AppSettings,
   type DetectedIde,
+  type DetectedNodeSpec,
   type GitBranchInfo,
   type GitStashEntry,
+  type NodeVersionsInfo,
   type ProjectConfig,
   type ProjectGroup,
   type ScannedProject,
@@ -155,6 +157,7 @@ export class ModalManager {
           env: {},
           expectedPort: null,
           autoOpenBrowser: false,
+          nodeVersion: null,
         };
 
     const shell = createEl("form", { className: "modal-shell" });
@@ -245,6 +248,140 @@ export class ModalManager {
         value: initial.extraPaths.join(";"),
       },
     });
+
+    // Per-project Node.js version selector (via nvm-windows PATH prepend)
+    const nodeVersionSelect = createEl("select", {
+      className: "select input-mono",
+    });
+    const nodeVersionHint = createEl("div", {
+      className: "field-hint",
+      text: "正在读取 nvm-windows 已安装版本…",
+    });
+
+    let nvmInfo: NodeVersionsInfo | null = null;
+    let currentNodeValue = (initial.nodeVersion ?? "").trim();
+    if (currentNodeValue.toLowerCase() === "system") currentNodeValue = "";
+    let detectedNodeSpec: DetectedNodeSpec | null = null;
+    let userTouchedNodeSelect = false;
+    let pendingAutoSelectFromScan = false;
+    let nodeSelectDisabled = true;
+
+    const renderNodeSelect = () => {
+      const frag = document.createDocumentFragment();
+      if (!nvmInfo) {
+        nodeSelectDisabled = true;
+        nodeVersionSelect.disabled = true;
+        frag.appendChild(
+          createEl("option", {
+            text: "正在检测 nvm-windows…",
+            attrs: { value: currentNodeValue },
+          })
+        );
+        nodeVersionSelect.replaceChildren(frag);
+        return;
+      }
+
+      if (!nvmInfo.nvmHome) {
+        nodeSelectDisabled = true;
+        nodeVersionSelect.disabled = true;
+        const sysLabel = nvmInfo.global
+          ? `跟随系统（当前 v${nvmInfo.global} · 未检测到 nvm-windows）`
+          : "跟随系统（未检测到 nvm-windows）";
+        const optSys = createEl("option", {
+          text: sysLabel,
+          attrs: { value: "" },
+        });
+        frag.appendChild(optSys);
+        if (currentNodeValue) {
+          const preserved = createEl("option", {
+            text:
+              currentNodeValue === "auto"
+                ? "自动识别（保留现有配置）"
+                : `v${currentNodeValue.replace(/^v/i, "")}（保留现有配置）`,
+            attrs: { value: currentNodeValue },
+          });
+          frag.appendChild(preserved);
+        }
+        nodeVersionSelect.replaceChildren(frag);
+        nodeVersionSelect.value = currentNodeValue;
+        nodeVersionHint.textContent = "未检测到 nvm-windows（请确认 NVM_HOME 已配置）";
+        return;
+      }
+
+      if (pendingAutoSelectFromScan && !userTouchedNodeSelect) {
+        currentNodeValue = "auto";
+        pendingAutoSelectFromScan = false;
+      }
+
+      nodeSelectDisabled = false;
+      nodeVersionSelect.disabled = false;
+
+      const sysText = nvmInfo.global
+        ? `跟随系统（当前 v${nvmInfo.global}）`
+        : "跟随系统（全局默认）";
+      frag.appendChild(createEl("option", { text: sysText, attrs: { value: "" } }));
+
+      const autoText = detectedNodeSpec
+        ? `自动识别（${detectedNodeSpec.source} → ${detectedNodeSpec.spec}）`
+        : "自动识别（.nvmrc / .node-version / engines）";
+      frag.appendChild(createEl("option", { text: autoText, attrs: { value: "auto" } }));
+
+      const knownSet = new Set<string>();
+      for (const ver of nvmInfo.installed) {
+        knownSet.add(ver);
+        const label = nvmInfo.global === ver ? `v${ver}（全局）` : `v${ver}`;
+        frag.appendChild(createEl("option", { text: label, attrs: { value: ver } }));
+      }
+
+      const normCustom = currentNodeValue.replace(/^v/i, "");
+      if (currentNodeValue && currentNodeValue !== "auto" && !knownSet.has(normCustom)) {
+        frag.appendChild(
+          createEl("option", {
+            text: `v${normCustom}（未安装）`,
+            attrs: { value: currentNodeValue },
+          })
+        );
+      }
+
+      nodeVersionSelect.replaceChildren(frag);
+      nodeVersionSelect.value =
+        currentNodeValue && currentNodeValue !== "auto" && knownSet.has(normCustom)
+          ? normCustom
+          : currentNodeValue;
+
+      if (detectedNodeSpec) {
+        nodeVersionHint.textContent = `检测到版本文件 ${detectedNodeSpec.source}: ${detectedNodeSpec.spec}（启动时前置对应目录至 PATH，不调用 nvm use）`;
+      } else {
+        nodeVersionHint.textContent =
+          "启动服务、项目终端与 Git 钩子自动隔离（无需管理员权限，不调用 nvm use）";
+      }
+    };
+
+    nodeVersionSelect.addEventListener("change", () => {
+      userTouchedNodeSelect = true;
+      pendingAutoSelectFromScan = false;
+      currentNodeValue = nodeVersionSelect.value;
+    });
+
+    renderNodeSelect();
+    void (async () => {
+      try {
+        const [versions, resolved] = await Promise.all([
+          api.nodeListVersions(),
+          isEdit && initial.cwd
+            ? api.nodeResolveForProject(initial.id).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        nvmInfo = versions;
+        if (resolved?.detected && !detectedNodeSpec) {
+          detectedNodeSpec = resolved.detected;
+        }
+        renderNodeSelect();
+      } catch {
+        nvmInfo = { provider: "nvm-windows", nvmHome: null, installed: [], global: null };
+        renderNodeSelect();
+      }
+    })();
     const envTextarea = createEl("textarea", {
       className: "textarea textarea-mono",
       attrs: {
@@ -271,7 +408,21 @@ export class ModalManager {
       }
 
       const mgr = scanned.detectedManager ? ` · 包管理/运行时: ${scanned.detectedManager}` : "";
-      scanInfo.textContent = `已识别项目类型: ${scanned.projectType}${mgr}`;
+      const nodeHint = scanned.detectedNodeVersion
+        ? ` · Node: ${scanned.detectedNodeVersion.spec} (${scanned.detectedNodeVersion.source})`
+        : "";
+      scanInfo.textContent = `已识别项目类型: ${scanned.projectType}${mgr}${nodeHint}`;
+
+      if (scanned.detectedNodeVersion) {
+        detectedNodeSpec = scanned.detectedNodeVersion;
+        if (!isEdit && !userTouchedNodeSelect) {
+          pendingAutoSelectFromScan = true;
+        }
+        renderNodeSelect();
+      } else if (detectedNodeSpec) {
+        detectedNodeSpec = null;
+        renderNodeSelect();
+      }
 
       scriptChipsWrap.replaceChildren();
       if (scanned.availableScripts.length > 0) {
@@ -342,6 +493,13 @@ export class ModalManager {
       wrapField("停止命令参数（如 compose stop）", stopCmdArgsInput)
     );
 
+    const nodeField = createEl("div", { className: "field" });
+    nodeField.append(
+      createEl("label", { className: "field-label", text: "Node.js 版本（nvm-windows 按项目隔离）" }),
+      nodeVersionSelect,
+      nodeVersionHint
+    );
+
     const row4 = createEl("div", { className: "field-row" });
     row4.append(
       wrapField("优雅停止超时 (ms)", stopTimeoutInput),
@@ -370,9 +528,9 @@ export class ModalManager {
         list.appendChild(item);
       }
       grpField.appendChild(list);
-      body.append(cwdField, row1, row2, row3, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow, grpField);
+      body.append(cwdField, row1, row2, row3, nodeField, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow, grpField);
     } else {
-      body.append(cwdField, row1, row2, row3, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow);
+      body.append(cwdField, row1, row2, row3, nodeField, row4, wrapField("环境变量覆盖 (KEY=VALUE)", envTextarea), autoOpenRow);
     }
 
     // Footer
@@ -457,6 +615,9 @@ export class ModalManager {
         env: envMap,
         expectedPort: parsedPort && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : null,
         autoOpenBrowser: autoOpenCheck.checked,
+        nodeVersion: nodeSelectDisabled
+          ? initial.nodeVersion ?? null
+          : nodeVersionSelect.value || null,
       };
 
       const nextCfg = structuredCloneSafe(store.config);

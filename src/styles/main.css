@@ -4421,6 +4421,216 @@ body.git-resizing * {
   line-height: 1.4;
 }
 
+.toast-footer {
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.toast-action-btn {
+  font-weight: 500;
+}
+
+/* ==========================================================================
+   Per-Project Node.js Version Header Pill & Popover Menu
+   ========================================================================== */
+.node-pill-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--pill-neutral-border);
+  background: var(--pill-neutral-bg);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 300px;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.node-pill:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.node-pill.is-system {
+  color: var(--text-secondary);
+}
+
+.node-pill.is-warn,
+.node-pill.is-pending-restart {
+  background: var(--signal-warn-bg);
+  border-color: var(--signal-warn-border);
+  color: var(--signal-warn);
+}
+
+.node-pill.is-installing {
+  background: var(--accent-soft);
+  border-color: var(--accent-bar);
+  color: var(--text-primary);
+}
+
+.node-pill-glyph {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.node-pill.is-warn .node-pill-glyph,
+.node-pill.is-pending-restart .node-pill-glyph {
+  color: var(--signal-warn);
+}
+
+.node-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-pill-source {
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  flex-shrink: 0;
+}
+
+.node-pill-warn-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--signal-warn-bg);
+  border: 1px solid var(--signal-warn-border);
+  color: var(--signal-warn);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.node-pill-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.node-pill-menu {
+  left: 0;
+  right: auto;
+  min-width: 244px;
+  max-width: 320px;
+  padding: 5px;
+  z-index: 70;
+}
+
+.node-menu-header {
+  padding: 4px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.node-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.node-menu-versions {
+  max-height: 216px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.node-menu-item {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.1s ease;
+}
+
+.node-menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.node-menu-item:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.node-menu-item.is-active {
+  background: var(--accent-soft);
+}
+
+.node-menu-item.is-action {
+  color: var(--signal-warn);
+}
+
+.node-menu-check {
+  width: 13px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--accent-bar);
+  text-align: center;
+}
+
+.node-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-menu-item.is-mono .node-menu-label {
+  font-family: var(--font-mono);
+}
+
+.node-menu-meta {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.node-menu-empty {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 .modal-dialog {
   padding: 0;
   border: 1px solid var(--border-strong);
@@ -4978,6 +5188,14 @@ body.git-resizing * {
 
   .git-branch-pill {
     max-width: 300px;
+  }
+
+  .node-pill {
+    max-width: 220px;
+  }
+
+  .node-pill-source {
+    display: none;
   }
 
   .git-cmdbar {

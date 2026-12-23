@@ -1,6 +1,7 @@
 pub mod config;
 pub mod env_win;
 pub mod git;
+pub mod node_env;
 pub mod ports;
 pub mod process;
 pub mod scanner;
@@ -9,6 +10,7 @@ pub mod tray;
 
 use crate::config::{ConfigStore, UiState, WindowGeometry, WorkspaceConfig};
 use crate::env_win::DetectedIde;
+use crate::node_env::{NodeVersionsInfo, ProjectNodeResolution};
 use crate::git::{
     GitActionResult, GitBranchInfo, GitCommitFilesResult, GitDiffResult, GitSnapshot,
     GitStashEntry, GitSummary, GitUndoCommitResult,
@@ -488,8 +490,11 @@ async fn start_or_attach_terminal(
     force_restart: bool,
     on_event: Channel<TerminalStreamPayload>,
 ) -> Result<TerminalSessionInfo, String> {
-    let (cwd, extra_paths, project_env) = state.pm.load_project_fs_context(&project_id).await?;
-    state
+    let (cwd, extra_paths, project_env, node_warning) = state
+        .pm
+        .load_project_fs_context_with_node(&project_id)
+        .await?;
+    let mut info = state
         .terminals
         .start_or_attach_terminal(
             TerminalLaunchRequest {
@@ -504,7 +509,41 @@ async fn start_or_attach_terminal(
             },
             on_event,
         )
+        .await?;
+    info.node_warning = node_warning;
+    Ok(info)
+}
+
+#[tauri::command]
+async fn node_list_versions() -> Result<NodeVersionsInfo, String> {
+    tokio::task::spawn_blocking(crate::node_env::get_versions_info)
         .await
+        .map_err(|e| format!("读取 nvm Node 版本列表异常: {}", e))
+}
+
+#[tauri::command]
+async fn node_resolve_for_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<ProjectNodeResolution, String> {
+    state.pm.resolve_project_node(&project_id).await
+}
+
+#[tauri::command]
+async fn node_install(
+    state: State<'_, AppState>,
+    version: String,
+    project_id: Option<String>,
+) -> Result<String, String> {
+    state.pm.install_node_version(version, project_id).await
+}
+
+#[tauri::command]
+async fn node_enable_corepack(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<String, String> {
+    state.pm.enable_corepack_for_project(&project_id).await
 }
 
 #[tauri::command]
@@ -872,6 +911,10 @@ pub fn run() {
             resize_terminal,
             clear_terminal_buffer,
             kill_terminal,
+            node_list_versions,
+            node_resolve_for_project,
+            node_install,
+            node_enable_corepack,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
