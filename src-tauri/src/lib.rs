@@ -801,11 +801,19 @@ pub async fn show_or_rebuild_main_window(app: &AppHandle) {
     }
     let _guard = BuildGuard(&state.window_building);
 
+    const MAIN_WINDOW_MIN_WIDTH: f64 = 1095.0;
+    const MAIN_WINDOW_MIN_HEIGHT: f64 = 600.0;
+
     let saved_geo = state.pm.get_ui_state().await.window;
     let valid_geo = saved_geo.filter(|g| g.is_valid() && is_geometry_on_any_monitor(app, g));
 
     let (w, h, pos, maximized) = match valid_geo {
-        Some(g) => (g.width, g.height, Some((g.x, g.y)), g.maximized),
+        Some(g) => (
+            g.width.max(MAIN_WINDOW_MIN_WIDTH),
+            g.height.max(MAIN_WINDOW_MIN_HEIGHT),
+            Some((g.x, g.y)),
+            g.maximized,
+        ),
         None => (1240.0, 800.0, None, false),
     };
 
@@ -819,7 +827,7 @@ pub async fn show_or_rebuild_main_window(app: &AppHandle) {
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("DevDeck")
         .inner_size(w, h)
-        .min_inner_size(920.0, 600.0)
+        .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
         .decorations(false)
         .shadow(true)
         .theme(Some(native_theme))

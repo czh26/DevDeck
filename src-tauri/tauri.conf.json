@@ -17,7 +17,7 @@
         "title": "DevDeck",
         "width": 1240,
         "height": 800,
-        "minWidth": 920,
+        "minWidth": 1095,
         "minHeight": 600,
         "center": true,
         "decorations": false,

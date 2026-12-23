@@ -32,6 +32,7 @@ export interface LogViewCallbacks {
 export class LogView {
   private emptyEl = byId("console-empty");
   private activeEl = byId("console-active");
+  private headerHostEl = byId("console-header-host");
   private nameEl = byId("detail-name");
   private statusPillEl = byId("detail-status-pill");
   private statusIconEl = byId("detail-status-icon");
@@ -59,6 +60,11 @@ export class LogView {
   private moreBtn = byId<HTMLButtonElement>("btn-proj-more");
   private moreMenuEl = byId("header-more-menu");
   private moreMenuOpen = false;
+  private headerResizeObserver: ResizeObserver | null = null;
+  private headerNodeCompact = false;
+  private headerActionsOverflow = false;
+  private headerShiftCompact = false;
+  private headerShiftMinimal = false;
 
   private logInlineControlsEl = byId("log-inline-controls");
   private viewportEl = byId("log-viewport");
@@ -97,6 +103,7 @@ export class LogView {
   constructor(callbacks: LogViewCallbacks) {
     this.callbacks = callbacks;
     this.bindControls();
+    this.initHeaderResponsiveObserver();
 
     store.onSelection(() => {
       this.closeMoreMenu();
@@ -127,6 +134,49 @@ export class LogView {
     });
 
     this.syncInlineControlsVisibility();
+  }
+
+  private initHeaderResponsiveObserver(): void {
+    const apply = (width: number) => {
+      if (!Number.isFinite(width) || width <= 0) return;
+
+      // 16px hysteresis bands prevent any flicker/twitching around thresholds or fractional DPI
+      const nextNodeCompact = this.headerNodeCompact ? width < 888 : width < 872;
+      const nextActionsOverflow = this.headerActionsOverflow ? width < 852 : width < 836;
+      const nextShiftCompact = this.headerShiftCompact ? width < 758 : width < 742;
+      const nextShiftMinimal = this.headerShiftMinimal ? width < 698 : width < 682;
+
+      if (nextNodeCompact !== this.headerNodeCompact) {
+        this.headerNodeCompact = nextNodeCompact;
+        this.headerHostEl.dataset.nodeCompact = nextNodeCompact ? "true" : "false";
+      }
+      if (nextActionsOverflow !== this.headerActionsOverflow) {
+        this.headerActionsOverflow = nextActionsOverflow;
+        this.headerHostEl.dataset.actionsOverflow = nextActionsOverflow ? "true" : "false";
+        if (!nextActionsOverflow) {
+          this.closeMoreMenu();
+        }
+      }
+      if (nextShiftCompact !== this.headerShiftCompact) {
+        this.headerShiftCompact = nextShiftCompact;
+        this.headerHostEl.dataset.shiftCompact = nextShiftCompact ? "true" : "false";
+      }
+      if (nextShiftMinimal !== this.headerShiftMinimal) {
+        this.headerShiftMinimal = nextShiftMinimal;
+        this.headerHostEl.dataset.shiftMinimal = nextShiftMinimal ? "true" : "false";
+      }
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.headerResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (entry) {
+          apply(entry.contentRect.width);
+        }
+      });
+      this.headerResizeObserver.observe(this.headerHostEl);
+    }
+    apply(this.headerHostEl.clientWidth);
   }
 
   private syncInlineControlsVisibility(): void {
@@ -606,10 +656,20 @@ export class LogView {
         className: "shift-badge-prefix",
         text: "端口偏移 ",
       });
+      const fromPart = createEl("span", {
+        className: "shift-badge-from",
+        text: `${project.expectedPort} → `,
+      });
+      const toColon = createEl("span", {
+        className: "shift-badge-colon",
+        text: ":",
+      });
       this.shiftBadgeEl.replaceChildren(
         document.createTextNode("⚠ "),
         prefix,
-        document.createTextNode(`${project.expectedPort} → ${state.primaryPort}`)
+        fromPart,
+        toColon,
+        document.createTextNode(String(state.primaryPort))
       );
       this.shiftBadgeEl.title = `端口偏移：预期 :${project.expectedPort}，实际监听 :${state.primaryPort}`;
       this.shiftBadgeEl.classList.remove("is-hidden");

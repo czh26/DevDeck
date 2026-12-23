@@ -929,8 +929,6 @@ html.is-sidebar-collapsed .collapsed-chrome {
 }
 
 .console-header-host {
-  container-type: inline-size;
-  container-name: console-header;
   position: relative;
   z-index: 35;
   flex-shrink: 0;
@@ -945,7 +943,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   user-select: none;
 }
 
@@ -1055,6 +1053,10 @@ html.is-sidebar-collapsed .collapsed-chrome {
   flex-shrink: 0;
 }
 
+.shift-badge-colon {
+  display: none;
+}
+
 .cwd-text {
   width: fit-content;
   max-width: 100%;
@@ -1080,7 +1082,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
 .console-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* Monochrome Icon + Caption Toolbar Action Button (Spec 5.3 — Always Full Size) */
@@ -1525,7 +1527,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
 .log-inline-controls {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   flex: 1;
   justify-content: flex-end;
@@ -1536,7 +1538,7 @@ html.is-sidebar-collapsed .collapsed-chrome {
   align-items: center;
   gap: 6px;
   width: 224px;
-  min-width: 160px;
+  min-width: 96px;
   max-width: 260px;
   flex: 0 1 224px;
 }
@@ -5651,79 +5653,56 @@ body.git-resizing * {
 }
 
 /* ==========================================================================
-   Header @container 3-Tier Responsive Rules (Buttons ALWAYS Stay Full Size!)
+   Header Hysteresis Responsive Rules (16px deadband via ResizeObserver)
+   Buttons ALWAYS stay full size; padding, gap & layout geometry NEVER shift!
    ========================================================================== */
 
-/* Tier 2 (810px - 859px): Buttons stay full-size; abbreviate Node to major (v20) */
-@container console-header (max-width: 859px) {
-  .console-header {
-    padding: 14px 16px 12px;
-    gap: 10px;
-  }
-
-  .node-pill-source {
-    display: none;
-  }
-
-  .node-pill-full {
-    display: none;
-  }
-
-  .node-pill-major {
-    display: inline;
-  }
-
-  .git-branch-pill {
-    max-width: 180px;
-  }
+/* Tier 2: Abbreviate Node to major (v20) in-place, zero position shift */
+.console-header-host[data-node-compact="true"] .node-pill-source,
+.console-header-host[data-node-compact="true"] .node-pill-full {
+  display: none;
 }
 
-/* Tier 3 (< 810px): Fold low-freq IDE/Dir/Config into full-size "··· 更多" button */
-@container console-header (max-width: 809px) {
-  .header-overflow-item {
-    display: none;
-  }
-
-  .header-more-wrap {
-    display: inline-flex;
-  }
+.console-header-host[data-node-compact="true"] .node-pill-major {
+  display: inline;
 }
 
-/* Extra tight (< 735px, e.g. 920px window + sidebar open): shorten port-shift prefix */
-@container console-header (max-width: 734px) {
-  .console-badges {
-    gap: 6px;
-  }
+.console-header-host[data-node-compact="true"] .git-branch-pill {
+  max-width: 180px;
+}
 
-  .status-pill,
-  .git-branch-pill,
-  .node-pill {
-    padding: 0 8px;
-  }
+/* Tier 3: Fold low-freq IDE/Dir/Config into full-size "··· 更多" button */
+.console-header-host[data-actions-overflow="true"] .header-overflow-item {
+  display: none;
+}
 
-  .git-branch-pill {
-    max-width: 130px;
-  }
+.console-header-host[data-actions-overflow="true"] .header-more-wrap {
+  display: inline-flex;
+}
 
-  .shift-badge-prefix {
-    display: none;
-  }
+/* Extra tight: shorten port-shift prefix only */
+.console-header-host[data-shift-compact="true"] .git-branch-pill {
+  max-width: 130px;
+}
+
+.console-header-host[data-shift-compact="true"] .shift-badge-prefix {
+  display: none;
+}
+
+/* Minimum window safety (fixed 272px sidebar): compact port-shift to "⚠ :5174" */
+.console-header-host[data-shift-minimal="true"] .git-branch-pill {
+  max-width: 96px;
+}
+
+.console-header-host[data-shift-minimal="true"] .shift-badge-from {
+  display: none;
+}
+
+.console-header-host[data-shift-minimal="true"] .shift-badge-colon {
+  display: inline;
 }
 
 @media (max-width: 1099px) {
-  :root {
-    --sidebar-width: 236px;
-  }
-
-  .console-subbar {
-    padding: 0 18px;
-  }
-
-  .log-search-box {
-    width: 168px;
-    flex-basis: 168px;
-  }
-
   .ports-search-wrap {
     width: 196px;
   }
