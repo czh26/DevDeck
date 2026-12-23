@@ -1,6 +1,8 @@
 import { api, type ProjectConfig, type ProjectGroup, type ProjectRuntimeState } from "../api/tauri";
 import { store } from "../store";
 import { byId, createEl, showToast, syncStatusGlyph } from "../utils/dom";
+import type { ProjectContainer } from "../utils/sidebarReorder";
+import { SidebarDragController } from "./sidebarDrag";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -33,11 +35,13 @@ export class SidebarView {
   private filterInput: HTMLInputElement;
   private callbacks: SidebarCallbacks;
   private pendingQuickOps = new Set<string>();
+  private dragController: SidebarDragController;
 
   constructor(callbacks: SidebarCallbacks) {
     this.callbacks = callbacks;
     this.listEl = byId("sidebar-list");
     this.filterInput = byId<HTMLInputElement>("sidebar-filter");
+    this.dragController = new SidebarDragController(this.listEl);
 
     this.filterInput.addEventListener("input", () => {
       store.setSidebarQuery(this.filterInput.value);
@@ -54,8 +58,12 @@ export class SidebarView {
   }
 
   render(): void {
+    this.dragController.cancel();
+    const prevScrollTop = this.listEl.scrollTop;
     const { projects, groups } = store.config;
     const query = store.sidebarQuery;
+    const canDrag = query.length === 0;
+    const canDragGroups = canDrag && groups.length > 1;
     const frag = document.createDocumentFragment();
 
     const projectMap = new Map<string, ProjectConfig>();
@@ -83,12 +91,19 @@ export class SidebarView {
       const isCollapsed = store.isGroupCollapsed(grp.id) && !query;
       const block = createEl("div", {
         className: `group-block${isCollapsed ? " is-collapsed" : ""}`,
-        attrs: { "data-group-id": grp.id },
+        attrs: {
+          "data-group-id": grp.id,
+          "data-container-kind": "group",
+        },
       });
 
+      const headerAttrs: Record<string, string> = { "data-group-id": grp.id };
+      if (canDragGroups) {
+        headerAttrs["data-draggable-group"] = "true";
+      }
       const header = createEl("div", {
         className: "group-header",
-        attrs: { "data-group-id": grp.id },
+        attrs: headerAttrs,
       });
       const toggleBtn = createEl("button", {
         className: "group-toggle",
@@ -150,15 +165,19 @@ export class SidebarView {
       header.appendChild(actions);
       block.appendChild(header);
 
-      const items = createEl("div", { className: "group-items" });
+      const items = createEl("div", {
+        className: "group-items",
+        attrs: { "data-group-id": grp.id },
+      });
+      const groupSource: ProjectContainer = { kind: "group", groupId: grp.id };
       for (const proj of memberProjects) {
-        items.appendChild(this.buildProjectCard(proj));
+        items.appendChild(this.buildProjectCard(proj, groupSource, canDrag));
       }
       if (memberProjects.length === 0) {
         items.appendChild(
           createEl("div", {
-            className: "field-hint",
-            text: "暂无项目，点击右上角 ✎ 添加",
+            className: "field-hint group-empty-hint",
+            text: "暂无项目，可拖入项目或点击 ✎ 添加",
             attrs: { style: "padding: 4px 8px;" },
           })
         );
@@ -173,7 +192,10 @@ export class SidebarView {
     );
 
     if (ungrouped.length > 0 || groups.length === 0) {
-      const block = createEl("div", { className: "group-block" });
+      const block = createEl("div", {
+        className: "group-block",
+        attrs: { "data-container-kind": "ungrouped" },
+      });
       const header = createEl("div", { className: "group-header" });
       header.appendChild(
         createEl("span", {
@@ -187,8 +209,9 @@ export class SidebarView {
       block.appendChild(header);
 
       const items = createEl("div", { className: "group-items" });
+      const ungroupedSource: ProjectContainer = { kind: "ungrouped" };
       for (const proj of ungrouped) {
-        items.appendChild(this.buildProjectCard(proj));
+        items.appendChild(this.buildProjectCard(proj, ungroupedSource, canDrag));
       }
       if (ungrouped.length === 0) {
         items.appendChild(
@@ -204,18 +227,32 @@ export class SidebarView {
     }
 
     this.listEl.replaceChildren(frag);
+    this.listEl.scrollTop = prevScrollTop;
   }
 
-  private buildProjectCard(project: ProjectConfig): HTMLElement {
+  private buildProjectCard(
+    project: ProjectConfig,
+    source: ProjectContainer,
+    canDrag: boolean
+  ): HTMLElement {
     const state = store.getState(project.id);
     const selected = store.uiState.activeProjectId === project.id;
 
+    const attrs: Record<string, string> = {
+      "data-project-id": project.id,
+      "data-status": state.status,
+      "data-source-kind": source.kind,
+    };
+    if (source.kind === "group") {
+      attrs["data-source-group-id"] = source.groupId;
+    }
+    if (canDrag) {
+      attrs["data-draggable"] = "true";
+    }
+
     const card = createEl("div", {
       className: `project-card${selected ? " is-selected" : ""}`,
-      attrs: {
-        "data-project-id": project.id,
-        "data-status": state.status,
-      },
+      attrs,
     });
 
     const left = createEl("div", { className: "project-card-left" });

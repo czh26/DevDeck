@@ -409,6 +409,7 @@ html.is-sidebar-collapsed .sidebar {
 
 /* Sidebar Project & Group List */
 .sidebar-list {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -684,6 +685,144 @@ html.is-sidebar-collapsed .sidebar {
 .project-card:hover .card-quick-btn,
 .project-card:focus-within .card-quick-btn {
   display: inline-flex;
+}
+
+/* ==========================================================================
+   Sidebar Drag-and-Drop Reorder & Cross-Group Move
+   ========================================================================== */
+body.is-sidebar-dragging,
+body.is-sidebar-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.sidebar-list.is-dragging .card-quick-btn,
+.sidebar-list.is-dragging .group-actions {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.sidebar-list.is-dragging .project-card:hover,
+.sidebar-list.is-dragging .group-header:hover {
+  background: transparent;
+}
+
+.sidebar-list.is-dragging .project-card.is-selected:hover {
+  background: var(--accent-soft);
+}
+
+.project-card.is-drag-source {
+  opacity: 0.36;
+  border-color: var(--border-strong);
+  border-style: dashed;
+}
+
+.group-block.is-drag-source {
+  opacity: 0.38;
+}
+
+.group-block.is-drop-target {
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent-soft) 42%, transparent);
+  outline: 1px solid var(--accent-soft-border);
+  outline-offset: 2px;
+}
+
+.group-header.is-drop-target {
+  background: var(--accent-soft) !important;
+  color: var(--accent-soft-text);
+}
+
+.group-block.is-drop-target .group-empty-hint {
+  color: var(--accent-soft-text);
+}
+
+.sidebar-drop-indicator {
+  position: absolute;
+  left: 8px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-bar);
+  pointer-events: none;
+  z-index: 25;
+  transform: translateY(-50%);
+}
+
+.sidebar-drop-indicator::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-bar);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  transform: translateY(-50%);
+}
+
+.sidebar-ungroup-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-ungroup-dropzone.is-drop-active {
+  border-color: var(--accent-bar);
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+.sidebar-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 950;
+  pointer-events: none;
+  background: var(--bg-overlay);
+  border: 1px solid var(--accent-bar);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-overlay);
+  opacity: 0.94;
+  will-change: transform;
+}
+
+.sidebar-drag-ghost.is-project {
+  margin: 0;
+}
+
+.sidebar-drag-ghost.is-project.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-bar);
+}
+
+.sidebar-drag-ghost.is-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 10px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sidebar-drag-ghost-grip {
+  color: var(--accent-bar);
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
+  flex-shrink: 0;
 }
 
 /* ==========================================================================

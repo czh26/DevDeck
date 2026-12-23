@@ -62,6 +62,8 @@ class AppStore {
   private hasHydrated = false;
   private uiMutationEpoch = 0;
   private pendingSelfConfigTokens: Array<{ timerId: number | null }> = [];
+  private configSaveQueue: Promise<void> = Promise.resolve();
+  private configWriteEpoch = 0;
 
   hydrate(snapshot: WorkspaceSnapshot, opts?: { preserveUnsavedUiState?: boolean }): void {
     const isInitial = !this.hasHydrated;
@@ -258,6 +260,21 @@ class AppStore {
     return collapsed;
   }
 
+  setGroupCollapsed(groupId: string, collapsed: boolean): boolean {
+    const idx = this.uiState.collapsedGroupIds.indexOf(groupId);
+    if (collapsed && idx < 0) {
+      this.uiState.collapsedGroupIds.push(groupId);
+      this.scheduleUiStateSave();
+      return true;
+    }
+    if (!collapsed && idx >= 0) {
+      this.uiState.collapsedGroupIds.splice(idx, 1);
+      this.scheduleUiStateSave();
+      return true;
+    }
+    return false;
+  }
+
   isGroupCollapsed(groupId: string): boolean {
     return this.uiState.collapsedGroupIds.includes(groupId);
   }
@@ -278,45 +295,9 @@ class AppStore {
     return { running, total: this.config.projects.length };
   }
 
-  async saveConfig(nextConfig: WorkspaceConfig): Promise<void> {
-    const normalizedTheme = normalizeThemeId(nextConfig.settings?.theme);
-    const sanitizedConfig: WorkspaceConfig = {
-      ...nextConfig,
-      settings: {
-        ...nextConfig.settings,
-        theme: normalizedTheme,
-      },
-    };
-
-    const selfToken: { timerId: number | null } = { timerId: null };
-    this.pendingSelfConfigTokens.push(selfToken);
-
-    try {
-      await api.saveWorkspaceConfig(sanitizedConfig);
-    } catch (err) {
-      const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
-      if (idx >= 0) {
-        this.pendingSelfConfigTokens.splice(idx, 1);
-      }
-      if (selfToken.timerId !== null) {
-        window.clearTimeout(selfToken.timerId);
-      }
-      throw err;
-    }
-
-    // Only arm fallback cleanup AFTER saveWorkspaceConfig resolves so slow saves
-    // (e.g. stopping a removed running service for up to stopTimeoutMs) never expire prematurely.
-    if (this.pendingSelfConfigTokens.includes(selfToken)) {
-      selfToken.timerId = window.setTimeout(() => {
-        const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
-        if (idx >= 0) {
-          this.pendingSelfConfigTokens.splice(idx, 1);
-        }
-      }, 2500);
-    }
-
+  private applyLocalConfig(sanitizedConfig: WorkspaceConfig): void {
     this.config = sanitizedConfig;
-    applyThemeToDocument(normalizedTheme);
+    applyThemeToDocument(sanitizedConfig.settings.theme);
 
     const validProjectIds = new Set(sanitizedConfig.projects.map((p) => p.id));
     for (const id of Array.from(this.states.keys())) {
@@ -358,6 +339,77 @@ class AppStore {
     if (selectionChanged) {
       this.notifySelection();
     }
+  }
+
+  async saveConfig(
+    nextConfig: WorkspaceConfig,
+    opts?: { optimistic?: boolean }
+  ): Promise<void> {
+    const normalizedTheme = normalizeThemeId(nextConfig.settings?.theme);
+    const sanitizedConfig: WorkspaceConfig = {
+      ...nextConfig,
+      settings: {
+        ...nextConfig.settings,
+        theme: normalizedTheme,
+      },
+    };
+
+    const epoch = ++this.configWriteEpoch;
+    const prevConfig = this.config;
+    const optimistic = Boolean(opts?.optimistic);
+
+    if (optimistic) {
+      this.applyLocalConfig(sanitizedConfig);
+    }
+
+    const persistTask = async (): Promise<void> => {
+      const selfToken: { timerId: number | null } = { timerId: null };
+      this.pendingSelfConfigTokens.push(selfToken);
+
+      try {
+        await api.saveWorkspaceConfig(sanitizedConfig);
+      } catch (err) {
+        const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
+        if (idx >= 0) {
+          this.pendingSelfConfigTokens.splice(idx, 1);
+        }
+        if (selfToken.timerId !== null) {
+          window.clearTimeout(selfToken.timerId);
+        }
+
+        if (optimistic && this.configWriteEpoch === epoch) {
+          try {
+            const snap = await api.getWorkspaceSnapshot();
+            this.hydrate(snap, { preserveUnsavedUiState: true });
+          } catch {
+            this.applyLocalConfig(prevConfig);
+          }
+        }
+        throw err;
+      }
+
+      // Only arm fallback cleanup AFTER saveWorkspaceConfig resolves so slow saves
+      // (e.g. stopping a removed running service for up to stopTimeoutMs) never expire prematurely.
+      if (this.pendingSelfConfigTokens.includes(selfToken)) {
+        selfToken.timerId = window.setTimeout(() => {
+          const idx = this.pendingSelfConfigTokens.indexOf(selfToken);
+          if (idx >= 0) {
+            this.pendingSelfConfigTokens.splice(idx, 1);
+          }
+        }, 2500);
+      }
+
+      if (!optimistic) {
+        this.applyLocalConfig(sanitizedConfig);
+      }
+    };
+
+    const run = this.configSaveQueue.then(persistTask, persistTask);
+    this.configSaveQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    await run;
   }
 
   consumeSelfConfigEvent(): boolean {

@@ -12,6 +12,7 @@
     "tauri:build": "node scripts/tauri-build.mjs",
     "tauri:build:keep": "node scripts/tauri-build.mjs --keep-release-cache",
     "test:rust": "node scripts/cargo-test.mjs",
+    "test:sidebar": "node scripts/test-sidebar-reorder.mjs",
     "test:artifacts": "node scripts/test-artifacts.mjs",
     "artifacts:report": "node scripts/artifacts.mjs report",
     "artifacts:slim": "node scripts/artifacts.mjs slim",
