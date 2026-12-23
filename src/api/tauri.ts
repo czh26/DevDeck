@@ -398,6 +398,31 @@ export type TerminalStreamPayload =
   | { type: "exited"; exitCode: number | null }
   | { type: "error"; message: string };
 
+export type VaultEnvTag = "" | "dev" | "test" | "staging" | "prod";
+
+export interface VaultEntryMeta {
+  id: string;
+  projectId: string;
+  role: string;
+  username: string;
+  hasPassword: boolean;
+  env: VaultEnvTag | string;
+  url: string;
+  note: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface VaultEntryUpsert {
+  id?: string | null;
+  role: string;
+  username: string;
+  password?: string | null;
+  env?: string;
+  url?: string;
+  note?: string;
+}
+
 // ============================================================================
 // IPC Command Wrappers
 // ============================================================================
@@ -643,6 +668,26 @@ export const api = {
 
   nodeEnableCorepack: (projectId: string) =>
     invoke<string>("node_enable_corepack", { projectId }),
+
+  vaultGetCounts: () => invoke<Record<string, number>>("vault_get_counts"),
+
+  vaultListEntries: (projectId: string) =>
+    invoke<VaultEntryMeta[]>("vault_list_entries", { projectId }),
+
+  vaultRevealPassword: (projectId: string, entryId: string) =>
+    invoke<string>("vault_reveal_password", { projectId, entryId }),
+
+  vaultUpsertEntry: (projectId: string, entry: VaultEntryUpsert) =>
+    invoke<VaultEntryMeta>("vault_upsert_entry", { projectId, entry }),
+
+  vaultDeleteEntry: (projectId: string, entryId: string) =>
+    invoke<void>("vault_delete_entry", { projectId, entryId }),
+
+  vaultReorderEntries: (projectId: string, orderedIds: string[]) =>
+    invoke<VaultEntryMeta[]>("vault_reorder_entries", { projectId, orderedIds }),
+
+  vaultDeleteProject: (projectId: string) =>
+    invoke<number>("vault_delete_project", { projectId }),
 
   pickDirectory: async (): Promise<string | null> => {
     const selected = await openDialog({

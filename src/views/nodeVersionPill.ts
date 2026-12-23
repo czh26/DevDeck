@@ -58,6 +58,11 @@ function cloneProjectConfig(cfg: typeof store.config): typeof store.config {
   return JSON.parse(JSON.stringify(cfg));
 }
 
+function extractNodeMajorLabel(versionLabel: string): string | null {
+  const m = versionLabel.trim().match(/^v?(\d+)\.\d+/i);
+  return m ? `v${m[1]}` : null;
+}
+
 export interface NodeVersionPillCallbacks {
   onEditProject: (project: ProjectConfig) => void;
   onRestartProject: (projectId: string) => Promise<void>;
@@ -238,7 +243,13 @@ export class NodeVersionPillView {
 
     this.pillEl.className = pillClass;
     this.pillEl.title = tooltip;
-    frag.appendChild(createEl("span", { className: "node-pill-label", text: label }));
+    const majorLabel = extractNodeMajorLabel(label);
+    if (majorLabel) {
+      frag.appendChild(createEl("span", { className: "node-pill-label node-pill-full", text: label }));
+      frag.appendChild(createEl("span", { className: "node-pill-label node-pill-major", text: majorLabel }));
+    } else {
+      frag.appendChild(createEl("span", { className: "node-pill-label", text: label }));
+    }
     if (sourceLabel) {
       frag.appendChild(createEl("span", { className: "node-pill-source", text: sourceLabel }));
     }

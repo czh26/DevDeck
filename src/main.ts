@@ -14,6 +14,7 @@ import { PortTableView } from "./views/portTable";
 import { ModalManager } from "./views/projectModal";
 import { SidebarView } from "./views/sidebar";
 import { TerminalView } from "./views/terminalView";
+import { VaultDrawerView } from "./views/vaultDrawer";
 
 function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -70,6 +71,12 @@ async function bootstrap(): Promise<void> {
     onEditProject: (proj) => modals.openProjectModal(proj),
     onRestartProject: (projectId) => logView.restartProjectById(projectId),
     onStartProject: (projectId) => logView.startProjectById(projectId),
+  });
+  const vaultDrawer = new VaultDrawerView({
+    onWillOpen: () => {
+      logView.closeMoreMenu();
+      nodePill.closeMenu();
+    },
   });
   let terminalView!: TerminalView;
   const gitView = new GitView({
@@ -227,6 +234,7 @@ async function bootstrap(): Promise<void> {
         await portTable.refresh();
       } else {
         void nodePill.refresh(true);
+        void vaultDrawer.refreshOnWake();
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
       }
@@ -377,6 +385,7 @@ async function bootstrap(): Promise<void> {
     ev.preventDefault();
     closeAddMenu();
     nodePill.closeMenu();
+    logView.closeMoreMenu();
 
     const rawSelection = window.getSelection()?.toString() ?? "";
     const selectedText = rawSelection.trim().length > 0 ? rawSelection : null;
@@ -409,11 +418,13 @@ async function bootstrap(): Promise<void> {
     closeContextMenu();
     closeAddMenu();
     nodePill.closeMenu();
+    logView.closeMoreMenu();
   });
   window.addEventListener("resize", () => {
     closeContextMenu();
     closeAddMenu();
     nodePill.closeMenu();
+    logView.closeMoreMenu();
   });
   document.addEventListener(
     "scroll",
@@ -438,6 +449,9 @@ async function bootstrap(): Promise<void> {
       if (store.uiState.activeTab === "ports") {
         ev.preventDefault();
         if (!ev.repeat) portTable.focusSearch();
+      } else if (store.uiState.activeTab === "workspace" && vaultDrawer.isOpen()) {
+        ev.preventDefault();
+        if (!ev.repeat) vaultDrawer.focusSearch();
       } else if (store.uiState.activeTab === "workspace" && store.uiState.consoleSubTab !== "terminal") {
         ev.preventDefault();
         if (ev.repeat) return;
@@ -446,6 +460,15 @@ async function bootstrap(): Promise<void> {
         } else {
           logView.focusSearch();
         }
+      }
+    } else if (
+      ((ev.altKey && !mod && !ev.shiftKey && key === "p") ||
+        (mod && ev.shiftKey && !ev.altKey && key === "k")) &&
+      !modalOpen
+    ) {
+      if (store.uiState.activeTab === "workspace" && store.getActiveProject()) {
+        ev.preventDefault();
+        if (!ev.repeat) vaultDrawer.toggle();
       }
     } else if (mod && !ev.altKey && !ev.shiftKey && key === "b") {
       if (modalOpen || inTerminal) return;
@@ -470,16 +493,22 @@ async function bootstrap(): Promise<void> {
       }
     } else if (ev.key === "Escape") {
       if (modalOpen) return;
-      const hadMenuOpen = contextMenuOpen || addMenuOpen || nodePill.isMenuOpen();
+      const hadMenuOpen =
+        contextMenuOpen || addMenuOpen || nodePill.isMenuOpen() || logView.isMoreMenuOpen();
       closeContextMenu();
       closeAddMenu();
       nodePill.closeMenu();
+      logView.closeMoreMenu();
       if (hadMenuOpen) return;
       if (
         target instanceof HTMLInputElement &&
         target.type === "search" &&
         target.value.length > 0
       ) {
+        return;
+      }
+      if (vaultDrawer.isOpen()) {
+        vaultDrawer.close();
         return;
       }
       gitView.closeCommitDrawer();
@@ -525,6 +554,7 @@ async function bootstrap(): Promise<void> {
         });
         await logView.ensureSubscribedOnWake();
         void nodePill.refresh(true);
+        void vaultDrawer.refreshOnWake();
         gitView.refreshOnWakeOrFocus();
         terminalView.refreshOnWakeOrFocus();
         void syncMaximizeState();
@@ -549,6 +579,7 @@ async function bootstrap(): Promise<void> {
 
   // Hydrate initial workspace snapshot (applies saved theme + layout before reveal)
   store.hydrate(snapshot);
+  void vaultDrawer.refreshCounts();
   hydrated = true;
   for (const st of bufferedStates) {
     store.updateProjectState(st);

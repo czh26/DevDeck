@@ -928,9 +928,16 @@ html.is-sidebar-collapsed .collapsed-chrome {
   overflow: hidden;
 }
 
+.console-header-host {
+  container-type: inline-size;
+  container-name: console-header;
+  position: relative;
+  z-index: 35;
+  flex-shrink: 0;
+}
+
 .console-header {
   position: relative;
-  z-index: 20;
   min-height: var(--header-height);
   padding: 16px 24px 13px 24px;
   background: var(--bg-toolbar);
@@ -939,7 +946,6 @@ html.is-sidebar-collapsed .collapsed-chrome {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  flex-shrink: 0;
   user-select: none;
 }
 
@@ -974,8 +980,9 @@ html.is-sidebar-collapsed .collapsed-chrome {
 .console-badges {
   display: flex;
   align-items: center;
-  gap: 9px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 /* Integrated Five-State Status Pill (Icon + Label + Monospace Duration) */
@@ -989,6 +996,8 @@ html.is-sidebar-collapsed .collapsed-chrome {
   font-size: 12.5px;
   line-height: 16px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--pill-neutral-bg);
   border: 1px solid var(--pill-neutral-border);
   color: var(--text-secondary);
@@ -1042,6 +1051,8 @@ html.is-sidebar-collapsed .collapsed-chrome {
   background: var(--signal-warn-bg);
   border: 1px solid var(--signal-warn-border);
   color: var(--signal-warn);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cwd-text {
@@ -1069,11 +1080,12 @@ html.is-sidebar-collapsed .collapsed-chrome {
 .console-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-/* Monochrome Icon + Caption Toolbar Action Button (Spec 5.3) */
+/* Monochrome Icon + Caption Toolbar Action Button (Spec 5.3 — Always Full Size) */
 .tool-action-btn {
+  position: relative;
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -1088,12 +1100,18 @@ html.is-sidebar-collapsed .collapsed-chrome {
   color: var(--text-secondary);
   font-family: var(--font-sans);
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .tool-action-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.tool-action-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-border);
+  color: var(--accent-soft-text);
 }
 
 .tool-action-btn:active:not(:disabled) {
@@ -1110,6 +1128,44 @@ html.is-sidebar-collapsed .collapsed-chrome {
   line-height: 14px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.tool-action-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--bg-toolbar);
+  pointer-events: none;
+}
+
+.header-more-wrap {
+  position: relative;
+  display: none;
+}
+
+.header-more-menu {
+  min-width: 192px;
+  z-index: 70;
+}
+
+.popover-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
 }
 
 .prominent-action-group {
@@ -2155,6 +2211,8 @@ html.is-sidebar-collapsed .collapsed-chrome {
   font-weight: 500;
   cursor: pointer;
   max-width: 420px;
+  min-width: 56px;
+  flex-shrink: 1;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
@@ -4438,6 +4496,11 @@ body.git-resizing * {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+}
+
+.node-pill-major {
+  display: none;
 }
 
 .node-pill {
@@ -5154,27 +5217,506 @@ body.git-resizing * {
   text-align: center;
 }
 
+/* ==========================================================================
+   Console Body Stage & Project Credential Vault Slide-Over Drawer
+   ========================================================================== */
+.console-body-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vault-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: var(--bg-backdrop);
+  opacity: 0.45;
+  transition: opacity 0.16s ease;
+}
+
+.vault-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  width: 348px;
+  max-width: calc(100% - 24px);
+  background: var(--bg-toolbar);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-overlay);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.vault-drawer.is-open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.vault-drawer-head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vault-drawer-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.vault-drawer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.vault-drawer-key-icon {
+  color: var(--accent-bar);
+  flex-shrink: 0;
+}
+
+.vault-drawer-proj {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-drawer-suffix {
+  color: var(--text-muted);
+  font-weight: 400;
+  flex-shrink: 0;
+}
+
+.vault-drawer-sub {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.vault-dpapi-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--signal-running);
+  font-weight: 500;
+}
+
+.vault-drawer-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.vault-drawer-toolbar {
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vault-env-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.vault-env-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.vault-env-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.vault-env-pill.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-border);
+  color: var(--accent-soft-text);
+}
+
+.vault-drawer-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-canvas);
+}
+
+.vault-empty-state {
+  padding: 36px 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vault-empty-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.vault-empty-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.vault-card {
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.12s ease, background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.vault-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas-alt);
+}
+
+.vault-card.is-dragging {
+  opacity: 0.45;
+}
+
+.vault-card.is-drag-over {
+  border-color: var(--accent-bar);
+  box-shadow: 0 0 0 1px var(--accent-bar);
+}
+
+.vault-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.vault-card-role {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vault-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  cursor: grab;
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+
+.vault-card:hover .vault-drag-grip {
+  opacity: 1;
+}
+
+.vault-card-role-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-env-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.vault-env-tag.is-dev {
+  background: var(--signal-running-bg);
+  color: var(--signal-running-text);
+}
+
+.vault-env-tag.is-test {
+  background: var(--signal-info-bg);
+  color: var(--signal-info);
+}
+
+.vault-env-tag.is-staging {
+  background: var(--signal-warn-bg);
+  color: var(--signal-warn);
+}
+
+.vault-env-tag.is-prod {
+  background: var(--signal-error-bg);
+  color: var(--signal-error);
+}
+
+.vault-card-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.vault-mini-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.vault-mini-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.vault-mini-btn.is-danger:hover {
+  background: var(--signal-error-bg);
+  color: var(--signal-error);
+}
+
+.vault-cred-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.vault-cred-chip {
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.vault-cred-chip svg {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.vault-cred-chip:hover {
+  border-color: var(--accent-bar);
+  background: var(--bg-hover);
+}
+
+.vault-cred-chip.is-muted {
+  color: var(--text-muted);
+}
+
+.vault-cred-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.vault-card-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-edit-form {
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-toolbar);
+  border: 1px solid var(--accent-bar);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.vault-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vault-edit-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vault-env-select {
+  width: 102px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.vault-edit-cred-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.vault-mono-input {
+  font-family: var(--font-mono);
+}
+
+.vault-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.vault-quick-add {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-toolbar);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vault-quick-add .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.delete-vault-option {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+/* ==========================================================================
+   Header @container 3-Tier Responsive Rules (Buttons ALWAYS Stay Full Size!)
+   ========================================================================== */
+
+/* Tier 2 (810px - 859px): Buttons stay full-size; abbreviate Node to major (v20) */
+@container console-header (max-width: 859px) {
+  .console-header {
+    padding: 14px 16px 12px;
+    gap: 10px;
+  }
+
+  .node-pill-source {
+    display: none;
+  }
+
+  .node-pill-full {
+    display: none;
+  }
+
+  .node-pill-major {
+    display: inline;
+  }
+
+  .git-branch-pill {
+    max-width: 180px;
+  }
+}
+
+/* Tier 3 (< 810px): Fold low-freq IDE/Dir/Config into full-size "··· 更多" button */
+@container console-header (max-width: 809px) {
+  .header-overflow-item {
+    display: none;
+  }
+
+  .header-more-wrap {
+    display: inline-flex;
+  }
+}
+
+/* Extra tight (< 735px, e.g. 920px window + sidebar open): shorten port-shift prefix */
+@container console-header (max-width: 734px) {
+  .console-badges {
+    gap: 6px;
+  }
+
+  .status-pill,
+  .git-branch-pill,
+  .node-pill {
+    padding: 0 8px;
+  }
+
+  .git-branch-pill {
+    max-width: 130px;
+  }
+
+  .shift-badge-prefix {
+    display: none;
+  }
+}
+
 @media (max-width: 1099px) {
   :root {
     --sidebar-width: 236px;
   }
 
-  .console-header {
-    padding: 14px 18px 12px;
-  }
-
   .console-subbar {
     padding: 0 18px;
-  }
-
-  .tool-action-btn.is-compact-hide-label {
-    min-width: 34px;
-    height: 34px;
-    padding: 0;
-  }
-
-  .tool-action-btn.is-compact-hide-label .tool-action-label {
-    display: none;
   }
 
   .log-search-box {
@@ -5184,18 +5726,6 @@ body.git-resizing * {
 
   .ports-search-wrap {
     width: 196px;
-  }
-
-  .git-branch-pill {
-    max-width: 300px;
-  }
-
-  .node-pill {
-    max-width: 220px;
-  }
-
-  .node-pill-source {
-    display: none;
   }
 
   .git-cmdbar {

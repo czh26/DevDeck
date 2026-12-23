@@ -1315,6 +1315,29 @@ export class ModalManager {
       );
     }
 
+    const vaultCleanupWrap = createEl("label", {
+      className: "checkbox-inline delete-vault-option is-hidden",
+    });
+    const vaultCleanupCb = createEl("input", {
+      attrs: { type: "checkbox" },
+    });
+    vaultCleanupCb.checked = true;
+    const vaultCleanupText = createEl("span");
+    vaultCleanupWrap.append(vaultCleanupCb, vaultCleanupText);
+    body.appendChild(vaultCleanupWrap);
+
+    let hasVaultEntries = false;
+    void api
+      .vaultListEntries(project.id)
+      .then((entries) => {
+        if (entries.length > 0 && vaultCleanupWrap.isConnected) {
+          hasVaultEntries = true;
+          vaultCleanupText.textContent = `同时删除该项目在密码库中保存的 ${entries.length} 条测试账号`;
+          vaultCleanupWrap.classList.remove("is-hidden");
+        }
+      })
+      .catch(() => {});
+
     const footer = createEl("div", { className: "modal-footer" });
     footer.appendChild(createEl("div"));
 
@@ -1343,6 +1366,9 @@ export class ModalManager {
           await api.stopProject(project.id).catch(() => {});
         }
         await api.killTerminal(project.id).catch(() => {});
+        if (hasVaultEntries && vaultCleanupCb.checked) {
+          await api.vaultDeleteProject(project.id).catch(() => {});
+        }
 
         const nextCfg = structuredCloneSafe(store.config);
         nextCfg.projects = nextCfg.projects.filter((p) => p.id !== project.id);

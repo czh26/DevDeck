@@ -55,6 +55,10 @@ export class LogView {
   private editorBtn = byId<HTMLButtonElement>("btn-proj-editor");
   private explorerBtn = byId<HTMLButtonElement>("btn-proj-explorer");
   private editBtn = byId<HTMLButtonElement>("btn-proj-edit");
+  private moreWrapEl = byId("header-more-wrap");
+  private moreBtn = byId<HTMLButtonElement>("btn-proj-more");
+  private moreMenuEl = byId("header-more-menu");
+  private moreMenuOpen = false;
 
   private logInlineControlsEl = byId("log-inline-controls");
   private viewportEl = byId("log-viewport");
@@ -95,6 +99,7 @@ export class LogView {
     this.bindControls();
 
     store.onSelection(() => {
+      this.closeMoreMenu();
       this.clearReadyHideTimer();
       this.scheduleHeaderRender();
       void this.syncSubscriptionForTab();
@@ -197,29 +202,43 @@ export class LogView {
       });
     });
 
-    this.editorBtn.addEventListener("click", async () => {
-      const p = store.getActiveProject();
-      if (!p) return;
-      try {
-        await api.openInEditor(p.id);
-      } catch (err) {
-        showToast({ kind: "error", title: "打开 IDE 失败", message: String(err) });
-      }
+    this.editorBtn.addEventListener("click", () => {
+      void this.openActiveInEditor();
     });
 
-    this.explorerBtn.addEventListener("click", async () => {
-      const p = store.getActiveProject();
-      if (!p) return;
-      try {
-        await api.openInExplorer(p.id);
-      } catch (err) {
-        showToast({ kind: "error", title: "打开资源管理器失败", message: String(err) });
-      }
+    this.explorerBtn.addEventListener("click", () => {
+      void this.openActiveInExplorer();
     });
 
     this.editBtn.addEventListener("click", () => {
-      const p = store.getActiveProject();
-      if (p) this.callbacks.onEditProject(p);
+      this.editActiveProject();
+    });
+
+    this.moreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.setMoreMenuOpen(!this.moreMenuOpen);
+    });
+
+    this.moreMenuEl.addEventListener("click", (ev) => {
+      const item = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-more-action]");
+      if (!item) return;
+      const action = item.dataset.moreAction;
+      this.closeMoreMenu();
+      if (action === "editor") {
+        void this.openActiveInEditor();
+      } else if (action === "explorer") {
+        void this.openActiveInExplorer();
+      } else if (action === "edit") {
+        this.editActiveProject();
+      }
+    });
+
+    document.addEventListener("mousedown", (ev) => {
+      if (!this.moreMenuOpen) return;
+      const target = ev.target as Node | null;
+      if (target && !this.moreWrapEl.contains(target)) {
+        this.closeMoreMenu();
+      }
     });
 
     // Event delegation for conflict self-heal action bar
@@ -338,6 +357,47 @@ export class LogView {
         this.applySearchHighlights();
       }, 120);
     });
+  }
+
+  private async openActiveInEditor(): Promise<void> {
+    const p = store.getActiveProject();
+    if (!p) return;
+    try {
+      await api.openInEditor(p.id);
+    } catch (err) {
+      showToast({ kind: "error", title: "打开 IDE 失败", message: String(err) });
+    }
+  }
+
+  private async openActiveInExplorer(): Promise<void> {
+    const p = store.getActiveProject();
+    if (!p) return;
+    try {
+      await api.openInExplorer(p.id);
+    } catch (err) {
+      showToast({ kind: "error", title: "打开资源管理器失败", message: String(err) });
+    }
+  }
+
+  private editActiveProject(): void {
+    const p = store.getActiveProject();
+    if (p) this.callbacks.onEditProject(p);
+  }
+
+  isMoreMenuOpen(): boolean {
+    return this.moreMenuOpen;
+  }
+
+  closeMoreMenu(): void {
+    this.setMoreMenuOpen(false);
+  }
+
+  private setMoreMenuOpen(open: boolean): void {
+    if (this.moreMenuOpen === open) return;
+    this.moreMenuOpen = open;
+    this.moreMenuEl.classList.toggle("is-hidden", !open);
+    this.moreBtn.classList.toggle("is-active", open);
+    this.moreBtn.setAttribute("aria-expanded", String(open));
   }
 
   private setCtrlPressed(pressed: boolean): void {
@@ -542,10 +602,20 @@ export class LogView {
     this.tickUptime();
 
     if (state.portShifted && project.expectedPort && state.primaryPort) {
-      this.shiftBadgeEl.textContent = `⚠ 端口偏移 ${project.expectedPort} → ${state.primaryPort}`;
+      const prefix = createEl("span", {
+        className: "shift-badge-prefix",
+        text: "端口偏移 ",
+      });
+      this.shiftBadgeEl.replaceChildren(
+        document.createTextNode("⚠ "),
+        prefix,
+        document.createTextNode(`${project.expectedPort} → ${state.primaryPort}`)
+      );
+      this.shiftBadgeEl.title = `端口偏移：预期 :${project.expectedPort}，实际监听 :${state.primaryPort}`;
       this.shiftBadgeEl.classList.remove("is-hidden");
     } else {
       this.shiftBadgeEl.classList.add("is-hidden");
+      this.shiftBadgeEl.title = "";
     }
 
     // Strict Single-Prominent-Button Budget (Start <-> Stop toggle on rightmost CTA)

@@ -7,6 +7,7 @@ pub mod process;
 pub mod scanner;
 pub mod terminal;
 pub mod tray;
+pub mod vault;
 
 use crate::config::{ConfigStore, UiState, WindowGeometry, WorkspaceConfig};
 use crate::env_win::DetectedIde;
@@ -23,6 +24,8 @@ use crate::terminal::{
     TerminalHostStatus, TerminalLaunchRequest, TerminalManager, TerminalSessionInfo,
     TerminalStreamPayload,
 };
+use crate::vault::{VaultEntryMeta, VaultEntryUpsert, VaultManager};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -36,6 +39,7 @@ use tauri::{
 pub struct AppState {
     pub pm: Arc<ProcessManager>,
     pub terminals: Arc<TerminalManager>,
+    pub vault: Arc<VaultManager>,
     pub is_quitting: AtomicBool,
     pub quit_in_progress: AtomicBool,
     pub window_building: AtomicBool,
@@ -587,6 +591,82 @@ async fn kill_terminal(state: State<'_, AppState>, project_id: String) -> Result
 }
 
 // ============================================================================
+// Project Credential Vault Commands (Windows DPAPI Encrypted `vault.json`)
+// ============================================================================
+
+#[tauri::command]
+async fn vault_get_counts(state: State<'_, AppState>) -> Result<BTreeMap<String, usize>, String> {
+    Ok(state.vault.get_counts())
+}
+
+#[tauri::command]
+async fn vault_list_entries(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<VaultEntryMeta>, String> {
+    Ok(state.vault.list_entries(&project_id))
+}
+
+#[tauri::command]
+async fn vault_reveal_password(
+    state: State<'_, AppState>,
+    project_id: String,
+    entry_id: String,
+) -> Result<String, String> {
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.reveal_password(&project_id, &entry_id))
+        .await
+        .map_err(|e| format!("解密密码任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn vault_upsert_entry(
+    state: State<'_, AppState>,
+    project_id: String,
+    entry: VaultEntryUpsert,
+) -> Result<VaultEntryMeta, String> {
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.upsert_entry(&project_id, entry))
+        .await
+        .map_err(|e| format!("保存密码任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn vault_delete_entry(
+    state: State<'_, AppState>,
+    project_id: String,
+    entry_id: String,
+) -> Result<(), String> {
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.delete_entry(&project_id, &entry_id))
+        .await
+        .map_err(|e| format!("删除账号任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn vault_reorder_entries(
+    state: State<'_, AppState>,
+    project_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<VaultEntryMeta>, String> {
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.reorder_entries(&project_id, &ordered_ids))
+        .await
+        .map_err(|e| format!("排序账号任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn vault_delete_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<usize, String> {
+    let vault = Arc::clone(&state.vault);
+    tokio::task::spawn_blocking(move || vault.delete_project(&project_id))
+        .await
+        .map_err(|e| format!("清理项目密码库任务异常: {}", e))?
+}
+
+// ============================================================================
 // Main Window Creation / Async Rebuild + Logical DPI Geometry Persistence
 // ============================================================================
 
@@ -835,12 +915,14 @@ pub fn run() {
 
     let config_store = ConfigStore::resolve_default();
     let initial_config = config_store.load_config();
+    let vault = VaultManager::new(config_store.base_dir());
     let pm = ProcessManager::new(config_store);
     let terminals = TerminalManager::new();
 
     let app_state = AppState {
         pm: Arc::clone(&pm),
         terminals: Arc::clone(&terminals),
+        vault: Arc::clone(&vault),
         is_quitting: AtomicBool::new(false),
         quit_in_progress: AtomicBool::new(false),
         window_building: AtomicBool::new(false),
@@ -915,6 +997,13 @@ pub fn run() {
             node_resolve_for_project,
             node_install,
             node_enable_corepack,
+            vault_get_counts,
+            vault_list_entries,
+            vault_reveal_password,
+            vault_upsert_entry,
+            vault_delete_entry,
+            vault_reorder_entries,
+            vault_delete_project,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
