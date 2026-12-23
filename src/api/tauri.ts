@@ -181,6 +181,13 @@ export interface ScannedProject {
   detectedNodeVersion: DetectedNodeSpec | null;
 }
 
+export interface BatchScanItem {
+  inputPath: string;
+  canonicalCwd: string | null;
+  scanned: ScannedProject | null;
+  error: string | null;
+}
+
 export type StartResult =
   | { outcome: "started"; state: ProjectRuntimeState }
   | { outcome: "alreadyRunning"; state: ProjectRuntimeState }
@@ -442,6 +449,9 @@ export const api = {
   scanProjectDir: (path: string) =>
     invoke<ScannedProject>("scan_project_dir", { path }),
 
+  scanProjectDirs: (paths: string[]) =>
+    invoke<BatchScanItem[]>("scan_project_dirs", { paths }),
+
   startProject: (id: string, skipPrecheck = false) =>
     invoke<StartResult>("start_project", { id, skipPrecheck }),
 
@@ -696,6 +706,19 @@ export const api = {
       title: "选择项目根目录",
     });
     return typeof selected === "string" ? selected : null;
+  },
+
+  pickDirectories: async (defaultPath?: string): Promise<string[]> => {
+    const trimmed = defaultPath?.trim();
+    const selected: string | string[] | null = await openDialog({
+      directory: true,
+      multiple: true,
+      title: "选择项目根目录（可按住 Ctrl / Shift 多选）",
+      defaultPath: trimmed || undefined,
+    });
+    if (!selected) return [];
+    const list = Array.isArray(selected) ? selected : [selected];
+    return list.filter((p) => typeof p === "string" && p.trim().length > 0);
   },
 
   pickExecutable: async (defaultPath?: string): Promise<string | null> => {

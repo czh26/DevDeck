@@ -9,9 +9,23 @@ import {
   type ProjectConfig,
   type ProjectGroup,
   type ScannedProject,
+  type ScriptOption,
   type StopCommand,
 } from "../api/tauri";
 import { store } from "../store";
+import {
+  BATCH_TYPE_LABELS,
+  buildBatchImportPlan,
+  computeBatchPortConflicts,
+  createDraftRowFromScan,
+  getBatchTypeCategory,
+  getParentDirPath,
+  normalizePathKey,
+  suggestGroupName,
+  type BatchDraftRow,
+  type BatchGroupAssignment,
+  type BatchTypeCategory,
+} from "../utils/batchImport";
 import {
   byId,
   createEl,
@@ -27,6 +41,8 @@ import {
   type ThemeId,
   type ThemeMeta,
 } from "../utils/theme";
+
+let lastBatchPickerDir: string | undefined;
 
 export class ModalManager {
   private dialog = byId<HTMLDialogElement>("modal-dialog");
@@ -96,6 +112,7 @@ export class ModalManager {
       this.backdropPointerUp = false;
       this.closeLocked = false;
       this.onCancelOverride = null;
+      this.dialog.classList.remove("is-wide");
       const cleanup = this.onDialogCloseCleanup;
       this.onDialogCloseCleanup = null;
       cleanup?.();
@@ -119,9 +136,14 @@ export class ModalManager {
     if (this.dialog.open) this.dialog.close();
   }
 
-  private presentModal(shell: HTMLElement, focusTarget?: HTMLElement | null): void {
+  private presentModal(
+    shell: HTMLElement,
+    focusTarget?: HTMLElement | null,
+    opts?: { wide?: boolean }
+  ): void {
     this.backdropPointerDown = false;
     this.backdropPointerUp = false;
+    this.dialog.classList.toggle("is-wide", Boolean(opts?.wide));
     this.dialog.replaceChildren(shell);
     if (!this.dialog.open) {
       this.dialog.showModal();
@@ -140,9 +162,18 @@ export class ModalManager {
     this.onDialogCloseCleanup = next;
   }
 
-  openProjectModal(existing?: ProjectConfig): void {
+  openBatchImportModal(): void {
+    this.openProjectModal(undefined, "batch");
+  }
+
+  openProjectModal(
+    existing?: ProjectConfig,
+    initialMode: "single" | "batch" = "single"
+  ): void {
     this.resetCloseCleanup();
     const isEdit = Boolean(existing);
+    let activeMode: "single" | "batch" = isEdit ? "single" : initialMode;
+
     const initial: ProjectConfig = existing
       ? structuredCloneSafe(existing)
       : {
@@ -160,13 +191,39 @@ export class ModalManager {
           nodeVersion: null,
         };
 
-    const shell = createEl("form", { className: "modal-shell" });
+    const shell = createEl("div", { className: "modal-shell" });
 
     // Header
     const header = createEl("div", { className: "modal-header" });
-    header.appendChild(
-      createEl("h2", { className: "modal-title", text: isEdit ? "编辑项目配置" : "添加本地项目" })
-    );
+    const headerLeft = createEl("div", { className: "modal-header-left" });
+    const titleEl = createEl("h2", {
+      className: "modal-title",
+      text: isEdit ? "编辑项目配置" : "添加本地项目",
+    });
+    headerLeft.appendChild(titleEl);
+
+    let singleTabBtn: HTMLButtonElement | null = null;
+    let batchTabBtn: HTMLButtonElement | null = null;
+    if (!isEdit) {
+      const modeSwitch = createEl("div", {
+        className: "modal-mode-switch",
+        attrs: { role: "tablist", "aria-label": "添加项目方式" },
+      });
+      singleTabBtn = createEl("button", {
+        className: "modal-mode-btn",
+        text: "单个添加",
+        attrs: { type: "button", role: "tab" },
+      });
+      batchTabBtn = createEl("button", {
+        className: "modal-mode-btn",
+        text: "批量导入",
+        attrs: { type: "button", role: "tab" },
+      });
+      modeSwitch.append(singleTabBtn, batchTabBtn);
+      headerLeft.appendChild(modeSwitch);
+    }
+
+    header.appendChild(headerLeft);
     const closeBtn = createEl("button", {
       className: "btn btn-ghost btn-icon",
       text: "✕",
@@ -175,6 +232,12 @@ export class ModalManager {
     closeBtn.addEventListener("click", () => this.close());
     header.appendChild(closeBtn);
 
+    const nvmInfoPromise: Promise<NodeVersionsInfo> = api
+      .nodeListVersions()
+      .catch(() => ({ provider: "nvm-windows", nvmHome: null, installed: [], global: null }));
+
+    // ---- Pane 1: Single Project Form ----
+    const singleForm = createEl("form", { className: "modal-pane-form" });
     const body = createEl("div", { className: "modal-body" });
 
     // Directory + Auto-Scan
@@ -367,7 +430,7 @@ export class ModalManager {
     void (async () => {
       try {
         const [versions, resolved] = await Promise.all([
-          api.nodeListVersions(),
+          nvmInfoPromise,
           isEdit && initial.cwd
             ? api.nodeResolveForProject(initial.id).catch(() => null)
             : Promise.resolve(null),
@@ -570,7 +633,7 @@ export class ModalManager {
     footerRight.append(cancelBtn, saveBtn);
     footer.append(footerLeft, footerRight);
 
-    shell.addEventListener("submit", async (ev) => {
+    singleForm.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const name = nameInput.value.trim();
       const cwd = cwdInput.value.trim();
@@ -657,8 +720,915 @@ export class ModalManager {
       }
     });
 
-    shell.append(header, body, footer);
-    this.presentModal(shell);
+    singleForm.append(body, footer);
+    shell.append(header, singleForm);
+
+    // ---- Pane 2: Batch Project Import Form (Create mode only) ----
+    let batchForm: HTMLFormElement | null = null;
+    let batchFocusTarget: HTMLElement | null = null;
+    if (!isEdit) {
+      const builtBatch = this.buildBatchImportPane({
+        nvmInfoPromise,
+        closeBtn,
+        modeButtons: [singleTabBtn, batchTabBtn].filter(
+          (b): b is HTMLButtonElement => b !== null
+        ),
+      });
+      batchForm = builtBatch.form;
+      batchFocusTarget = builtBatch.primaryPickBtn;
+      shell.appendChild(batchForm);
+    }
+
+    const syncMode = (nextMode: "single" | "batch") => {
+      if (this.closeLocked) return;
+      activeMode = isEdit ? "single" : nextMode;
+      const isBatch = activeMode === "batch" && batchForm !== null;
+      singleForm.classList.toggle("is-hidden", isBatch);
+      batchForm?.classList.toggle("is-hidden", !isBatch);
+      this.dialog.classList.toggle("is-wide", isBatch);
+      if (!isEdit) {
+        titleEl.textContent = isBatch ? "批量导入本地项目" : "添加本地项目";
+      }
+      if (singleTabBtn && batchTabBtn) {
+        singleTabBtn.classList.toggle("is-active", !isBatch);
+        singleTabBtn.setAttribute("aria-selected", String(!isBatch));
+        batchTabBtn.classList.toggle("is-active", isBatch);
+        batchTabBtn.setAttribute("aria-selected", String(isBatch));
+      }
+    };
+
+    singleTabBtn?.addEventListener("click", () => syncMode("single"));
+    batchTabBtn?.addEventListener("click", () => syncMode("batch"));
+
+    syncMode(activeMode);
+    this.presentModal(
+      shell,
+      activeMode === "batch" ? batchFocusTarget : null,
+      { wide: activeMode === "batch" }
+    );
+  }
+
+  private buildBatchImportPane(opts: {
+    nvmInfoPromise: Promise<NodeVersionsInfo>;
+    closeBtn: HTMLButtonElement;
+    modeButtons: HTMLButtonElement[];
+  }): { form: HTMLFormElement; primaryPickBtn: HTMLButtonElement } {
+    const form = createEl("form", { className: "modal-pane-form" });
+    const body = createEl("div", { className: "modal-body batch-modal-body" });
+
+    let rows: BatchDraftRow[] = [];
+    let activeFilter: "all" | BatchTypeCategory = "all";
+    let groupMode: "none" | "existing" | "new" = "none";
+    let userTouchedGroupName = false;
+    let busy = false;
+    const manuallyUncheckedIds = new Set<string>();
+
+    interface RowRefs {
+      rowEl: HTMLElement;
+      checkInput: HTMLInputElement;
+      nameInput: HTMLInputElement;
+      portInput: HTMLInputElement;
+      portWarnEl: HTMLElement;
+      cmdInput: HTMLInputElement;
+      argsInput: HTMLInputElement;
+      customWrap: HTMLElement;
+      scriptSelect: HTMLSelectElement | null;
+    }
+    const rowRefs = new Map<string, RowRefs>();
+
+    // Empty state picker panel
+    const emptyPanel = createEl("div", { className: "batch-empty-drop" });
+    emptyPanel.appendChild(
+      createEl("div", { className: "batch-empty-title", text: "一次选择多个项目根目录进行批量探测" })
+    );
+    emptyPanel.appendChild(
+      createEl("p", {
+        className: "batch-empty-desc",
+        text: "在系统文件夹对话框中按住 Ctrl / Shift 多选项目目录；若项目分散在不同路径，选完后可随时继续点击「追加文件夹」合并导入。",
+      })
+    );
+    const primaryPickBtn = createEl("button", {
+      className: "btn btn-primary",
+      text: "+ 选择多个项目文件夹",
+      attrs: { type: "button" },
+    });
+    emptyPanel.appendChild(primaryPickBtn);
+
+    // Top action bar (visible when list has items)
+    const topBar = createEl("div", { className: "batch-topbar is-hidden" });
+    const topBarLeft = createEl("div", { className: "batch-topbar-left" });
+    const appendBtn = createEl("button", {
+      className: "btn btn-secondary btn-sm",
+      text: "+ 追加文件夹",
+      attrs: { type: "button" },
+    });
+    const topHint = createEl("span", {
+      className: "field-hint",
+      text: "可跨目录多次追加，自动跳过重复路径",
+    });
+    topBarLeft.append(appendBtn, topHint);
+
+    const clearBtn = createEl("button", {
+      className: "btn btn-ghost btn-sm",
+      text: "清空列表",
+      attrs: { type: "button" },
+    });
+    topBar.append(topBarLeft, clearBtn);
+
+    // Selection + Filter + Conflict summary bar (visible when list has items)
+    const toolbar = createEl("div", { className: "batch-toolbar is-hidden" });
+    const toolbarLeft = createEl("div", { className: "batch-toolbar-left" });
+    const masterCheckLabel = createEl("label", { className: "checkbox-inline batch-master-check" });
+    const masterCheck = createEl("input", { attrs: { type: "checkbox" } });
+    const masterCheckText = createEl("span", { text: "全选" });
+    masterCheckLabel.append(masterCheck, masterCheckText);
+    const summaryText = createEl("span", { className: "batch-summary-text" });
+    toolbarLeft.append(masterCheckLabel, summaryText);
+
+    const conflictSummaryEl = createEl("span", {
+      className: "batch-conflict-summary is-hidden",
+    });
+    toolbar.append(toolbarLeft, conflictSummaryEl);
+
+    const filterChipsWrap = createEl("div", { className: "batch-filter-chips is-hidden" });
+
+    // Scrollable preview rows host
+    const listHost = createEl("div", { className: "batch-list is-hidden" });
+
+    // Group assignment panel (visible when list has items)
+    const groupPanel = createEl("div", { className: "batch-group-panel is-hidden" });
+    groupPanel.appendChild(
+      createEl("div", { className: "field-label", text: "工作分组归属（可选）" })
+    );
+    const groupOptions = createEl("div", { className: "batch-group-options" });
+
+    const radioName = genId("batch_grp_mode");
+
+    const optNoneWrap = createEl("label", { className: "batch-group-opt" });
+    const radioNone = createEl("input", {
+      attrs: { type: "radio", name: radioName, value: "none", checked: "true" },
+    });
+    optNoneWrap.append(radioNone, createEl("span", { text: "不分组" }));
+
+    const hasExistingGroups = store.config.groups.length > 0;
+    const optExistingWrap = createEl("label", {
+      className: `batch-group-opt${hasExistingGroups ? "" : " is-disabled"}`,
+    });
+    const radioExisting = createEl("input", {
+      attrs: { type: "radio", name: radioName, value: "existing" },
+    });
+    radioExisting.disabled = !hasExistingGroups;
+    const existingGroupSelect = createEl("select", {
+      className: "select batch-group-select",
+    });
+    if (hasExistingGroups) {
+      for (const grp of store.config.groups) {
+        existingGroupSelect.appendChild(
+          createEl("option", { text: grp.name, attrs: { value: grp.id } })
+        );
+      }
+    } else {
+      existingGroupSelect.appendChild(
+        createEl("option", { text: "暂无分组", attrs: { value: "" } })
+      );
+      existingGroupSelect.disabled = true;
+    }
+    optExistingWrap.append(radioExisting, createEl("span", { text: "加入已有分组" }), existingGroupSelect);
+
+    const optNewWrap = createEl("label", { className: "batch-group-opt is-grow" });
+    const radioNew = createEl("input", {
+      attrs: { type: "radio", name: radioName, value: "new" },
+    });
+    const newGroupInput = createEl("input", {
+      className: "input input-sm batch-group-input",
+      attrs: {
+        type: "text",
+        placeholder: "新分组名称（自动预填父目录名）",
+        autocomplete: "off",
+      },
+    });
+    optNewWrap.append(radioNew, createEl("span", { text: "新建工作分组" }), newGroupInput);
+
+    groupOptions.append(optNoneWrap, optExistingWrap, optNewWrap);
+    const groupHint = createEl("div", { className: "field-hint batch-group-hint" });
+    groupPanel.append(groupOptions, groupHint);
+
+    body.append(emptyPanel, topBar, toolbar, filterChipsWrap, listHost, groupPanel);
+
+    // Footer
+    const footer = createEl("div", { className: "modal-footer" });
+    const footerHint = createEl("span", {
+      className: "field-hint",
+      text: "自动识别技术栈、脚本、端口与 .nvmrc，并跳过工作台已存在的目录",
+    });
+    const footerRight = createEl("div", { className: "modal-footer-right" });
+    const cancelBtn = createEl("button", {
+      className: "btn btn-ghost",
+      text: "取消",
+      attrs: { type: "button" },
+    });
+    cancelBtn.addEventListener("click", () => this.close());
+    const importBtn = createEl("button", {
+      className: "btn btn-primary",
+      text: "批量导入",
+      attrs: { type: "submit" },
+    });
+    importBtn.disabled = true;
+    footerRight.append(cancelBtn, importBtn);
+    footer.append(footerHint, footerRight);
+
+    form.append(body, footer);
+
+    const setBusyState = (nextBusy: boolean, pickLabel?: string) => {
+      busy = nextBusy;
+      this.closeLocked = nextBusy;
+      opts.closeBtn.disabled = nextBusy;
+      for (const btn of opts.modeButtons) {
+        btn.disabled = nextBusy;
+      }
+      cancelBtn.disabled = nextBusy;
+      primaryPickBtn.disabled = nextBusy;
+      appendBtn.disabled = nextBusy;
+      clearBtn.disabled = nextBusy;
+      if (pickLabel) {
+        primaryPickBtn.textContent = pickLabel;
+        appendBtn.textContent = pickLabel;
+      } else {
+        primaryPickBtn.textContent = "+ 选择多个项目文件夹";
+        appendBtn.textContent = "+ 追加文件夹";
+      }
+      if (nextBusy) {
+        importBtn.disabled = true;
+      } else {
+        syncSummaryAndFooter();
+      }
+    };
+
+    const syncGroupHint = () => {
+      radioNone.checked = groupMode === "none";
+      radioExisting.checked = groupMode === "existing";
+      radioNew.checked = groupMode === "new";
+      if (groupMode === "new") {
+        groupHint.textContent = "新建分组将自动按「Docker → 后端 → 前端」排列启动顺序";
+      } else if (groupMode === "existing") {
+        groupHint.textContent = "新项目将按「Docker → 后端 → 前端」顺序追加到该分组末尾";
+      } else {
+        groupHint.textContent = "导入后进入「未分组项目」，之后可随时在侧栏编排工作分组";
+      }
+    };
+
+    const getFilteredRows = (): BatchDraftRow[] => {
+      if (activeFilter === "all") return rows;
+      return rows.filter((r) => getBatchTypeCategory(r.projectType) === activeFilter);
+    };
+
+    const syncSuggestedGroupName = () => {
+      if (userTouchedGroupName) return;
+      const candidateCwds = rows
+        .filter((r) => r.checked && !r.alreadyImported)
+        .map((r) => r.cwd);
+      const fallbackCwds =
+        candidateCwds.length > 0
+          ? candidateCwds
+          : rows.filter((r) => !r.alreadyImported).map((r) => r.cwd);
+      newGroupInput.value = suggestGroupName(fallbackCwds);
+    };
+
+    const syncPortConflictsUi = () => {
+      const conflicts = computeBatchPortConflicts(rows, store.config.projects);
+      for (const row of rows) {
+        const ref = rowRefs.get(row.rowId);
+        if (!ref) continue;
+        const msg = conflicts.get(row.rowId) ?? null;
+        ref.rowEl.classList.toggle("has-port-conflict", msg !== null);
+        if (msg) {
+          ref.portWarnEl.textContent = "⚠ 端口冲突";
+          ref.portWarnEl.title = msg;
+          ref.portWarnEl.classList.remove("is-hidden");
+        } else {
+          ref.portWarnEl.textContent = "";
+          ref.portWarnEl.title = "";
+          ref.portWarnEl.classList.add("is-hidden");
+        }
+      }
+
+      if (conflicts.size > 0) {
+        conflictSummaryEl.textContent = `⚠ ${conflicts.size} 项存在端口冲突`;
+        conflictSummaryEl.title = Array.from(conflicts.values()).join("\n");
+        conflictSummaryEl.classList.remove("is-hidden");
+      } else {
+        conflictSummaryEl.textContent = "";
+        conflictSummaryEl.title = "";
+        conflictSummaryEl.classList.add("is-hidden");
+      }
+    };
+
+    const syncSummaryAndFooter = () => {
+      const hasRows = rows.length > 0;
+      emptyPanel.classList.toggle("is-hidden", hasRows);
+      topBar.classList.toggle("is-hidden", !hasRows);
+      toolbar.classList.toggle("is-hidden", !hasRows);
+      listHost.classList.toggle("is-hidden", !hasRows);
+      groupPanel.classList.toggle("is-hidden", !hasRows);
+
+      const selectedCount = rows.filter((r) => r.checked && !r.alreadyImported).length;
+      const existingCount = rows.filter((r) => r.alreadyImported).length;
+      const importableTotal = rows.length - existingCount;
+
+      const summaryParts = [`已选 ${selectedCount} / ${importableTotal} 个可导入项目`];
+      if (existingCount > 0) {
+        summaryParts.push(`${existingCount} 个已存在`);
+      }
+      summaryText.textContent = summaryParts.join(" · ");
+
+      const visibleSelectable = getFilteredRows().filter(
+        (r) => !r.alreadyImported && (r.checked || r.command.trim().length > 0)
+      );
+      const visibleChecked = visibleSelectable.filter((r) => r.checked);
+      masterCheck.disabled = visibleSelectable.length === 0;
+      masterCheck.checked =
+        visibleSelectable.length > 0 && visibleChecked.length === visibleSelectable.length;
+      masterCheck.indeterminate =
+        visibleChecked.length > 0 && visibleChecked.length < visibleSelectable.length;
+
+      importBtn.disabled = busy || selectedCount === 0;
+      importBtn.textContent =
+        selectedCount > 0 ? `批量导入 ${selectedCount} 个项目` : "批量导入";
+
+      syncSuggestedGroupName();
+      syncPortConflictsUi();
+      syncGroupHint();
+    };
+
+    const renderFilterChips = () => {
+      const counts = new Map<BatchTypeCategory, number>();
+      for (const r of rows) {
+        const cat = getBatchTypeCategory(r.projectType);
+        counts.set(cat, (counts.get(cat) ?? 0) + 1);
+      }
+
+      if (activeFilter !== "all" && !counts.has(activeFilter)) {
+        activeFilter = "all";
+      }
+
+      if (counts.size < 2) {
+        filterChipsWrap.classList.add("is-hidden");
+        filterChipsWrap.replaceChildren();
+        return;
+      }
+
+      filterChipsWrap.classList.remove("is-hidden");
+      const frag = document.createDocumentFragment();
+      const order: Array<"all" | BatchTypeCategory> = [
+        "all",
+        "node",
+        "java",
+        "python",
+        "go",
+        "rust",
+        "docker",
+        "unknown",
+      ];
+
+      for (const cat of order) {
+        if (cat !== "all" && !counts.has(cat)) continue;
+        const count = cat === "all" ? rows.length : counts.get(cat) ?? 0;
+        const label = cat === "all" ? `全部 (${count})` : `${BATCH_TYPE_LABELS[cat]} (${count})`;
+        const chip = createEl("button", {
+          className: `script-chip${activeFilter === cat ? " is-active" : ""}`,
+          text: label,
+          attrs: { type: "button" },
+        });
+        chip.addEventListener("click", () => {
+          if (activeFilter === cat) return;
+          activeFilter = cat;
+          renderFilterChips();
+          renderList();
+          syncSummaryAndFooter();
+        });
+        frag.appendChild(chip);
+      }
+
+      filterChipsWrap.replaceChildren(frag);
+    };
+
+    const renderList = () => {
+      rowRefs.clear();
+      const visibleRows = getFilteredRows();
+      const frag = document.createDocumentFragment();
+
+      for (const row of visibleRows) {
+        const rowEl = createEl("div", {
+          className: `batch-row${row.alreadyImported ? " is-existing" : ""}${
+            !row.checked && !row.alreadyImported ? " is-unchecked" : ""
+          }`,
+          attrs: { "data-row-id": row.rowId },
+        });
+
+        // Line 1: Checkbox + Project Name + Tech Stack Badges + Remove Button
+        const topLine = createEl("div", { className: "batch-row-top" });
+        const checkInput = createEl("input", {
+          className: "batch-row-check",
+          attrs: { type: "checkbox" },
+        });
+        checkInput.checked = row.checked;
+        checkInput.disabled = row.alreadyImported;
+        if (row.alreadyImported) {
+          checkInput.title = "该目录已在工作台中，自动跳过重复导入";
+        }
+
+        const nameInput = createEl("input", {
+          className: "input input-sm batch-name-input",
+          attrs: {
+            type: "text",
+            placeholder: "项目名称",
+            value: row.name,
+            autocomplete: "off",
+          },
+        });
+        nameInput.disabled = row.alreadyImported;
+        if (row.autoRenamedFrom) {
+          nameInput.title = `原识别名称「${row.autoRenamedFrom}」存在重名，已自动区分`;
+        }
+
+        const badgesWrap = createEl("div", { className: "batch-row-badges" });
+        const typeText = row.detectedManager
+          ? `${row.projectType} · ${row.detectedManager}`
+          : row.projectType === "unknown"
+          ? "未识别"
+          : row.projectType;
+        badgesWrap.appendChild(
+          createEl("span", {
+            className: `batch-type-pill${row.projectType === "unknown" ? " is-unknown" : ""}`,
+            text: typeText,
+          })
+        );
+
+        if (row.alreadyImported) {
+          const dupLabel =
+            row.existingProjectName && row.existingProjectName !== row.name
+              ? `已导入为「${row.existingProjectName}」`
+              : "工作台中已存在";
+          badgesWrap.appendChild(
+            createEl("span", {
+              className: "batch-existing-pill",
+              text: dupLabel,
+            })
+          );
+        } else if (row.detectedNodeVersion) {
+          badgesWrap.appendChild(
+            createEl("span", {
+              className: "batch-node-pill",
+              text: `Node ${row.detectedNodeVersion.spec}`,
+              attrs: {
+                title: `检测到 ${row.detectedNodeVersion.source}，导入后自动设为按项目自动识别`,
+              },
+            })
+          );
+        }
+
+        const removeBtn = createEl("button", {
+          className: "btn btn-ghost btn-icon batch-remove-btn",
+          text: "✕",
+          attrs: { type: "button", title: "从待导入列表中移除" },
+        });
+        removeBtn.addEventListener("click", () => {
+          rows = rows.filter((r) => r.rowId !== row.rowId);
+          manuallyUncheckedIds.delete(row.rowId);
+          renderFilterChips();
+          renderList();
+          syncSummaryAndFooter();
+        });
+
+        topLine.append(checkInput, nameInput, badgesWrap, removeBtn);
+
+        // Path subline
+        const pathEl = createEl("div", {
+          className: "batch-row-path",
+          text: row.cwd,
+          attrs: { title: row.cwd },
+        });
+
+        // Line 2: Script Selector / Custom Command + Port + Conflict Warning
+        const controlsLine = createEl("div", {
+          className: `batch-row-controls${row.alreadyImported ? " is-hidden" : ""}`,
+        });
+
+        let scriptSelect: HTMLSelectElement | null = null;
+        const customWrap = createEl("div", { className: "batch-custom-cmd" });
+        const cmdInput = createEl("input", {
+          className: "input input-sm input-mono batch-cmd-input",
+          attrs: {
+            type: "text",
+            placeholder: "启动命令，如 pnpm / java / python",
+            value: row.command,
+            autocomplete: "off",
+            spellcheck: "false",
+          },
+        });
+        const argsInput = createEl("input", {
+          className: "input input-sm input-mono batch-args-input",
+          attrs: {
+            type: "text",
+            placeholder: "启动参数，如 run dev",
+            value: row.argsText,
+            autocomplete: "off",
+            spellcheck: "false",
+          },
+        });
+        customWrap.append(cmdInput, argsInput);
+
+        if (row.availableScripts.length > 0) {
+          scriptSelect = createEl("select", {
+            className: "select batch-script-select",
+          });
+          for (let idx = 0; idx < row.availableScripts.length; idx++) {
+            const opt = row.availableScripts[idx];
+            scriptSelect.appendChild(
+              createEl("option", {
+                text: formatBatchScriptLabel(row.projectType, opt),
+                attrs: { value: String(idx) },
+              })
+            );
+          }
+          scriptSelect.appendChild(
+            createEl("option", {
+              text: "自定义命令…",
+              attrs: { value: "-1" },
+            })
+          );
+          scriptSelect.value = String(row.selectedScriptIdx);
+          if (row.selectedScriptIdx >= 0 && row.availableScripts[row.selectedScriptIdx]) {
+            scriptSelect.title = row.availableScripts[row.selectedScriptIdx].preview;
+          } else {
+            scriptSelect.title = `${row.command} ${row.argsText}`.trim();
+          }
+
+          customWrap.classList.toggle("is-hidden", row.selectedScriptIdx >= 0);
+
+          const sel = scriptSelect;
+          sel.addEventListener("change", () => {
+            const nextIdx = Number(sel.value);
+            row.selectedScriptIdx = nextIdx;
+            if (nextIdx >= 0 && row.availableScripts[nextIdx]) {
+              const chosen = row.availableScripts[nextIdx];
+              row.command = chosen.command;
+              row.argsText = formatArgsString(chosen.args);
+              cmdInput.value = row.command;
+              argsInput.value = row.argsText;
+              sel.title = chosen.preview;
+              customWrap.classList.add("is-hidden");
+            } else {
+              sel.title = "自定义启动命令";
+              customWrap.classList.remove("is-hidden");
+              cmdInput.focus();
+            }
+          });
+
+          controlsLine.appendChild(scriptSelect);
+        }
+
+        const portWrap = createEl("div", { className: "batch-port-wrap" });
+        portWrap.appendChild(createEl("span", { className: "batch-port-label", text: "端口" }));
+        const portInput = createEl("input", {
+          className: "input input-sm input-mono batch-port-input",
+          attrs: {
+            type: "number",
+            min: "1",
+            max: "65535",
+            placeholder: "可选",
+            value: row.expectedPortText,
+          },
+        });
+        const portWarnEl = createEl("span", {
+          className: "batch-port-warn is-hidden",
+        });
+        portWrap.append(portInput, portWarnEl);
+
+        if (row.availableScripts.length === 0) {
+          controlsLine.append(customWrap, portWrap);
+        } else {
+          controlsLine.append(portWrap);
+        }
+
+        // Wire inline row events without rebuilding DOM
+        checkInput.addEventListener("change", () => {
+          row.checked = checkInput.checked;
+          if (!row.checked) {
+            manuallyUncheckedIds.add(row.rowId);
+          } else {
+            manuallyUncheckedIds.delete(row.rowId);
+          }
+          rowEl.classList.toggle("is-unchecked", !row.checked);
+          syncSummaryAndFooter();
+        });
+
+        nameInput.addEventListener("input", () => {
+          row.name = nameInput.value;
+          syncPortConflictsUi();
+        });
+
+        cmdInput.addEventListener("input", () => {
+          row.command = cmdInput.value;
+          if (
+            !row.checked &&
+            !row.alreadyImported &&
+            !manuallyUncheckedIds.has(row.rowId) &&
+            row.command.trim().length > 0
+          ) {
+            row.checked = true;
+            checkInput.checked = true;
+            rowEl.classList.remove("is-unchecked");
+            syncSummaryAndFooter();
+          }
+        });
+
+        argsInput.addEventListener("input", () => {
+          row.argsText = argsInput.value;
+        });
+
+        portInput.addEventListener("input", () => {
+          row.expectedPortText = portInput.value;
+          syncPortConflictsUi();
+        });
+
+        if (row.availableScripts.length > 0) {
+          rowEl.append(topLine, pathEl, controlsLine, customWrap);
+        } else {
+          rowEl.append(topLine, pathEl, controlsLine);
+        }
+
+        rowRefs.set(row.rowId, {
+          rowEl,
+          checkInput,
+          nameInput,
+          portInput,
+          portWarnEl,
+          cmdInput,
+          argsInput,
+          customWrap,
+          scriptSelect,
+        });
+
+        frag.appendChild(rowEl);
+      }
+
+      listHost.replaceChildren(frag);
+    };
+
+    const handlePickFolders = async () => {
+      if (busy) return;
+      setBusyState(true, "正在选择与探测...");
+      try {
+        const picked = await api.pickDirectories(lastBatchPickerDir);
+        if (picked.length === 0) return;
+
+        const firstParent = getParentDirPath(picked[0]);
+        if (firstParent) {
+          lastBatchPickerDir = firstParent;
+        }
+
+        const scanItems = await api.scanProjectDirs(picked);
+        const existingByPathKey = new Map<string, ProjectConfig>();
+        const usedNamesLower = new Set<string>();
+        for (const proj of store.config.projects) {
+          existingByPathKey.set(normalizePathKey(proj.cwd), proj);
+          usedNamesLower.add(proj.name.trim().toLowerCase());
+        }
+
+        const stagedKeys = new Set<string>();
+        for (const r of rows) {
+          stagedKeys.add(r.pathKey);
+          if (!r.alreadyImported && r.name.trim()) {
+            usedNamesLower.add(r.name.trim().toLowerCase());
+          }
+        }
+
+        let addedCount = 0;
+        let dupInListCount = 0;
+        let alreadyImportedNew = 0;
+        let errorCount = 0;
+        let firstError = "";
+
+        for (const item of scanItems) {
+          if (item.error || !item.scanned) {
+            errorCount += 1;
+            if (!firstError) firstError = item.error ?? item.inputPath;
+            continue;
+          }
+          const key = normalizePathKey(item.scanned.cwd);
+          if (stagedKeys.has(key)) {
+            dupInListCount += 1;
+            continue;
+          }
+          const draft = createDraftRowFromScan(item.scanned, existingByPathKey, usedNamesLower);
+          rows.push(draft);
+          stagedKeys.add(draft.pathKey);
+          addedCount += 1;
+          if (draft.alreadyImported) {
+            alreadyImportedNew += 1;
+          }
+        }
+
+        renderFilterChips();
+        renderList();
+        syncSummaryAndFooter();
+
+        if (errorCount > 0) {
+          showToast({
+            kind: "warn",
+            title: `有 ${errorCount} 个路径无法探测`,
+            message: firstError,
+          });
+        } else if (addedCount === 0 && dupInListCount > 0) {
+          showToast(
+            {
+              kind: "info",
+              title: "所选目录已在待导入列表中",
+              message: `已跳过 ${dupInListCount} 个重复目录`,
+            },
+            2400
+          );
+        } else if (dupInListCount > 0 || alreadyImportedNew > 0) {
+          const notes: string[] = [];
+          if (dupInListCount > 0) notes.push(`跳过 ${dupInListCount} 个重复选择`);
+          if (alreadyImportedNew > 0) notes.push(`${alreadyImportedNew} 个工作台已存在`);
+          showToast(
+            {
+              kind: "info",
+              title: `已加载 ${addedCount} 个目录`,
+              message: notes.join(" · "),
+            },
+            2600
+          );
+        }
+      } catch (err) {
+        showToast({ kind: "error", title: "批量探测失败", message: String(err) });
+      } finally {
+        setBusyState(false);
+      }
+    };
+
+    primaryPickBtn.addEventListener("click", () => {
+      void handlePickFolders();
+    });
+    appendBtn.addEventListener("click", () => {
+      void handlePickFolders();
+    });
+    clearBtn.addEventListener("click", () => {
+      if (busy) return;
+      rows = [];
+      manuallyUncheckedIds.clear();
+      activeFilter = "all";
+      userTouchedGroupName = false;
+      renderFilterChips();
+      renderList();
+      syncSummaryAndFooter();
+    });
+
+    masterCheck.addEventListener("change", () => {
+      const targetChecked = masterCheck.checked;
+      for (const row of getFilteredRows()) {
+        if (row.alreadyImported) continue;
+        if (targetChecked && row.command.trim().length === 0) continue;
+        row.checked = targetChecked;
+        if (!targetChecked) {
+          manuallyUncheckedIds.add(row.rowId);
+        } else {
+          manuallyUncheckedIds.delete(row.rowId);
+        }
+        const ref = rowRefs.get(row.rowId);
+        if (ref) {
+          ref.checkInput.checked = targetChecked;
+          ref.rowEl.classList.toggle("is-unchecked", !targetChecked);
+        }
+      }
+      syncSummaryAndFooter();
+    });
+
+    radioNone.addEventListener("change", () => {
+      if (radioNone.checked) {
+        groupMode = "none";
+        syncGroupHint();
+      }
+    });
+    radioExisting.addEventListener("change", () => {
+      if (radioExisting.checked) {
+        groupMode = "existing";
+        syncGroupHint();
+      }
+    });
+    radioNew.addEventListener("change", () => {
+      if (radioNew.checked) {
+        groupMode = "new";
+        syncGroupHint();
+        newGroupInput.focus();
+      }
+    });
+    existingGroupSelect.addEventListener("change", () => {
+      if (hasExistingGroups) {
+        groupMode = "existing";
+        syncGroupHint();
+      }
+    });
+    newGroupInput.addEventListener("focus", () => {
+      if (groupMode !== "new") {
+        groupMode = "new";
+        syncGroupHint();
+      }
+    });
+    newGroupInput.addEventListener("input", () => {
+      userTouchedGroupName = true;
+      if (groupMode !== "new") {
+        groupMode = "new";
+        syncGroupHint();
+      }
+    });
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (busy) return;
+
+      const groupAssignment: BatchGroupAssignment =
+        groupMode === "new"
+          ? { mode: "new", groupName: newGroupInput.value }
+          : groupMode === "existing"
+          ? { mode: "existing", groupId: existingGroupSelect.value }
+          : { mode: "none" };
+
+      setBusyState(true);
+      importBtn.textContent = "正在导入...";
+      try {
+        const nvmInfo = await opts.nvmInfoPromise;
+        const plan = buildBatchImportPlan({
+          rows,
+          currentConfig: store.config,
+          nvmAvailable: Boolean(nvmInfo.nvmHome),
+          group: groupAssignment,
+        });
+
+        if (!plan.ok) {
+          setBusyState(false);
+          showToast({ kind: "warn", title: plan.title, message: plan.message });
+          if (plan.invalidField === "group") {
+            newGroupInput.focus();
+          } else if (plan.invalidRowId) {
+            if (activeFilter !== "all") {
+              activeFilter = "all";
+              renderFilterChips();
+              renderList();
+              syncSummaryAndFooter();
+            }
+            const ref = rowRefs.get(plan.invalidRowId);
+            if (ref) {
+              ref.rowEl.scrollIntoView({ block: "nearest" });
+              if (plan.invalidField === "name") {
+                ref.nameInput.focus();
+              } else if (plan.invalidField === "command") {
+                ref.customWrap.classList.remove("is-hidden");
+                ref.cmdInput.focus();
+              } else if (plan.invalidField === "port") {
+                ref.portInput.focus();
+              }
+            }
+          }
+          return;
+        }
+
+        await store.saveConfig(plan.nextConfig);
+        if (plan.createdProjects.length > 0) {
+          store.setActiveProject(plan.createdProjects[0].id);
+          store.setActiveTab("workspace");
+        }
+        setBusyState(false);
+        this.close();
+
+        const count = plan.createdProjects.length;
+        const detail = plan.targetGroupName
+          ? plan.createdGroup
+            ? `已新建分组「${plan.targetGroupName}」并按后端 → 前端排序`
+            : `已加入分组「${plan.targetGroupName}」`
+          : plan.createdProjects
+              .slice(0, 3)
+              .map((p) => p.name)
+              .join("、") + (count > 3 ? ` 等 ${count} 项` : "");
+
+        showToast(
+          {
+            kind: "success",
+            title: `已批量导入 ${count} 个项目`,
+            message: detail,
+          },
+          3000
+        );
+      } catch (err) {
+        setBusyState(false);
+        showToast({ kind: "error", title: "批量导入失败", message: String(err) });
+      }
+    });
+
+    syncSummaryAndFooter();
+    return { form, primaryPickBtn };
   }
 
   openGroupModal(existing?: ProjectGroup): void {
@@ -2012,6 +2982,22 @@ function normalizeEditorAddress(raw: string): string {
     return trimmed.slice(1, -1).trim();
   }
   return trimmed;
+}
+
+function formatBatchScriptLabel(projectType: string, opt: ScriptOption): string {
+  if (projectType === "node") {
+    const text = opt.preview.replace(/\s{2,}/g, " · ");
+    return text.length > 56 ? `${text.slice(0, 55)}…` : text;
+  }
+  const cmdSummary = `${opt.command} ${opt.args.join(" ")}`.trim();
+  if (
+    cmdSummary &&
+    opt.name.toLowerCase() !== cmdSummary.toLowerCase() &&
+    cmdSummary.length <= 42
+  ) {
+    return `${opt.name} · ${cmdSummary}`;
+  }
+  return opt.name;
 }
 
 function structuredCloneSafe<T>(val: T): T {

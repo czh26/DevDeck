@@ -1059,6 +1059,22 @@ html.is-sidebar-collapsed .collapsed-chrome {
   line-height: 1.55;
 }
 
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.empty-secondary-btn {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 11px;
+  font-size: 13px;
+}
+
 .console-active {
   flex: 1;
   min-height: 0;
@@ -5153,6 +5169,10 @@ body.git-resizing * {
   overflow: hidden;
 }
 
+.modal-dialog.is-wide {
+  width: min(820px, calc(100vw - 48px));
+}
+
 .modal-dialog::backdrop {
   background: var(--bg-backdrop);
 }
@@ -5163,13 +5183,71 @@ body.git-resizing * {
   max-height: calc(100vh - 48px);
 }
 
+.modal-pane-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 13px 16px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-overlay);
+  flex-shrink: 0;
+}
+
+.modal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.modal-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-track);
+  border: 1px solid var(--border-subtle);
+}
+
+.modal-mode-btn {
+  height: 24px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.modal-mode-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.modal-mode-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-border);
+  color: var(--accent-soft-text);
+}
+
+.modal-mode-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
 }
 
 .modal-title {
@@ -5181,6 +5259,8 @@ body.git-resizing * {
 }
 
 .modal-body {
+  flex: 1;
+  min-height: 0;
   padding: 14px 16px;
   overflow-y: auto;
   display: flex;
@@ -5196,12 +5276,364 @@ body.git-resizing * {
   padding: 11px 16px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-modal-footer);
+  flex-shrink: 0;
 }
 
 .modal-footer-right {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* ==========================================================================
+   Batch Project Import Modal
+   ========================================================================== */
+.batch-modal-body {
+  gap: 11px;
+}
+
+.batch-empty-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 36px 24px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-input);
+}
+
+.batch-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-empty-desc {
+  margin: 0;
+  max-width: 500px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.batch-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-table-head);
+}
+
+.batch-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.batch-master-check {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.batch-summary-text {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-conflict-summary {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--signal-warn-bg);
+  border: 1px solid var(--signal-warn-border);
+  color: var(--signal-warn);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.batch-filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(44vh, 360px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.batch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.batch-row:hover {
+  border-color: var(--border-strong);
+}
+
+.batch-row.has-port-conflict {
+  border-color: var(--signal-warn-border);
+}
+
+.batch-row.is-unchecked {
+  opacity: 0.72;
+}
+
+.batch-row.is-existing {
+  opacity: 0.62;
+  background: var(--bg-table-head);
+}
+
+.batch-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.batch-row-check {
+  flex-shrink: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.batch-row-check:disabled {
+  cursor: not-allowed;
+}
+
+.batch-name-input {
+  width: 210px;
+  min-width: 140px;
+  flex: 0 1 220px;
+  font-weight: 500;
+}
+
+.batch-row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.batch-type-pill,
+.batch-node-pill,
+.batch-existing-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.batch-type-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-border);
+  color: var(--accent-soft-text);
+}
+
+.batch-type-pill.is-unknown {
+  background: var(--signal-warn-bg);
+  border-color: var(--signal-warn-border);
+  color: var(--signal-warn);
+}
+
+.batch-node-pill {
+  background: var(--pill-neutral-bg);
+  border: 1px solid var(--pill-neutral-border);
+  color: var(--text-secondary);
+}
+
+.batch-existing-pill {
+  font-family: var(--font-sans);
+  background: var(--pill-neutral-bg);
+  border: 1px solid var(--pill-neutral-border);
+  color: var(--text-muted);
+}
+
+.batch-remove-btn {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.batch-row-path {
+  padding-left: 22px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 22px;
+  min-width: 0;
+}
+
+.batch-script-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.batch-custom-cmd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-row > .batch-custom-cmd {
+  padding-left: 22px;
+}
+
+.batch-cmd-input {
+  flex: 0 0 160px;
+  min-width: 110px;
+}
+
+.batch-args-input {
+  flex: 1;
+  min-width: 120px;
+}
+
+.batch-port-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.batch-port-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.batch-port-input {
+  width: 78px;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-port-warn {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  background: var(--signal-warn-bg);
+  border: 1px solid var(--signal-warn-border);
+  color: var(--signal-warn);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.batch-group-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-table-head);
+}
+
+.batch-group-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.batch-group-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.batch-group-opt.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batch-group-opt.is-grow {
+  flex: 1;
+  min-width: 240px;
+}
+
+.batch-group-select {
+  height: 28px;
+  min-width: 132px;
+  max-width: 190px;
+  font-size: 12px;
+}
+
+.batch-group-input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.batch-group-hint {
+  margin-top: -2px;
 }
 
 .field {

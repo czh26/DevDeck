@@ -19,7 +19,7 @@ use crate::git::{
 use crate::ports::PortInfo;
 use crate::process::log_buffer::LogStreamPayload;
 use crate::process::{ProcessManager, StartResult, StopGroupResult, WorkspaceSnapshot};
-use crate::scanner::ScannedProject;
+use crate::scanner::{BatchScanItem, ScannedProject};
 use crate::terminal::{
     TerminalHostStatus, TerminalLaunchRequest, TerminalManager, TerminalSessionInfo,
     TerminalStreamPayload,
@@ -120,6 +120,13 @@ async fn scan_project_dir(path: String) -> Result<ScannedProject, String> {
     tokio::task::spawn_blocking(move || scanner::scan_project_dir(Path::new(&path)))
         .await
         .map_err(|e| format!("扫描目录任务异常: {}", e))?
+}
+
+#[tauri::command]
+async fn scan_project_dirs(paths: Vec<String>) -> Result<Vec<BatchScanItem>, String> {
+    tokio::task::spawn_blocking(move || scanner::scan_project_dirs(&paths))
+        .await
+        .map_err(|e| format!("批量扫描目录任务异常: {}", e))
 }
 
 #[tauri::command]
@@ -801,7 +808,7 @@ pub async fn show_or_rebuild_main_window(app: &AppHandle) {
     }
     let _guard = BuildGuard(&state.window_building);
 
-    const MAIN_WINDOW_MIN_WIDTH: f64 = 1095.0;
+    const MAIN_WINDOW_MIN_WIDTH: f64 = 1000.0;
     const MAIN_WINDOW_MIN_HEIGHT: f64 = 600.0;
 
     let saved_geo = state.pm.get_ui_state().await.window;
@@ -958,6 +965,7 @@ pub fn run() {
             set_window_theme,
             save_ui_state,
             scan_project_dir,
+            scan_project_dirs,
             start_project,
             stop_project,
             restart_project,

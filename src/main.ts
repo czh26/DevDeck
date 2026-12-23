@@ -135,6 +135,8 @@ async function bootstrap(): Promise<void> {
     closeAddMenu();
     if (action === "project") {
       modals.openProjectModal();
+    } else if (action === "batch-import") {
+      modals.openBatchImportModal();
     } else if (action === "group") {
       modals.openGroupModal();
     }
@@ -142,6 +144,7 @@ async function bootstrap(): Promise<void> {
 
   // Header & Empty-State buttons
   byId("btn-empty-add-project").addEventListener("click", () => modals.openProjectModal());
+  byId("btn-empty-batch-import").addEventListener("click", () => modals.openBatchImportModal());
   byId("btn-open-settings").addEventListener("click", () => modals.openSettingsModal());
 
   // Integrated custom frameless window controls

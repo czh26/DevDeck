@@ -1,6 +1,7 @@
 use crate::config::StopCommand;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -28,6 +29,15 @@ pub struct ScannedProject {
     pub available_scripts: Vec<ScriptOption>,
     #[serde(default)]
     pub detected_node_version: Option<crate::node_env::DetectedNodeSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchScanItem {
+    pub input_path: String,
+    pub canonical_cwd: Option<String>,
+    pub scanned: Option<ScannedProject>,
+    pub error: Option<String>,
 }
 
 const MAX_MONOREPO_UPWARD_DEPTH: usize = 4;
@@ -131,6 +141,67 @@ pub fn scan_project_dir(path: &Path) -> Result<ScannedProject, String> {
         available_scripts: Vec::new(),
         detected_node_version: None,
     })
+}
+
+fn normalize_dedup_key(cwd: &str) -> String {
+    let mut s = cwd.trim().replace('/', "\\");
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    #[cfg(windows)]
+    {
+        s.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s
+    }
+}
+
+/// Batch-scan multiple user-picked directories in a single blocking pass.
+/// Deduplicates equivalent paths (case-insensitive on Windows after canonicalization)
+/// while preserving first-seen order and isolating per-path errors.
+pub fn scan_project_dirs(paths: &[String]) -> Vec<BatchScanItem> {
+    let mut results = Vec::with_capacity(paths.len());
+    let mut seen_cwds = HashSet::new();
+    let mut seen_inputs = HashSet::new();
+
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let input_key = normalize_dedup_key(trimmed);
+        if !seen_inputs.insert(input_key) {
+            continue;
+        }
+
+        match scan_project_dir(Path::new(trimmed)) {
+            Ok(scanned) => {
+                let cwd_key = normalize_dedup_key(&scanned.cwd);
+                if !seen_cwds.insert(cwd_key) {
+                    continue;
+                }
+                let canonical_cwd = Some(scanned.cwd.clone());
+                results.push(BatchScanItem {
+                    input_path: trimmed.to_string(),
+                    canonical_cwd,
+                    scanned: Some(scanned),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                results.push(BatchScanItem {
+                    input_path: trimmed.to_string(),
+                    canonical_cwd: None,
+                    scanned: None,
+                    error: Some(err),
+                });
+            }
+        }
+    }
+
+    results
 }
 
 fn strip_win_verbatim_prefix(p: &Path) -> PathBuf {
@@ -1093,5 +1164,74 @@ mod tests {
         fs::write(jdir.path().join("config").join("application.yml"), "").unwrap();
         let j_spring = scan_project_dir(jdir.path()).unwrap();
         assert_eq!(j_spring.expected_port, Some(8080));
+    }
+
+    #[test]
+    fn test_batch_scan_dirs_dedup_and_error_isolation() {
+        let root = tempfile::tempdir().unwrap();
+
+        let web_dir = root.path().join("admin-web");
+        fs::create_dir_all(&web_dir).unwrap();
+        fs::write(
+            web_dir.join("package.json"),
+            r#"{"name":"admin-web","scripts":{"dev":"vite --port 5173"}}"#,
+        )
+        .unwrap();
+
+        let api_dir = root.path().join("order-api");
+        fs::create_dir_all(&api_dir).unwrap();
+        fs::write(
+            api_dir.join("pom.xml"),
+            "<project><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>",
+        )
+        .unwrap();
+
+        let empty_dir = root.path().join("plain-folder");
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let not_a_dir = root.path().join("readme.txt");
+        fs::write(&not_a_dir, "hello").unwrap();
+
+        let missing_dir = root.path().join("does-not-exist");
+
+        // Equivalent path pointing to the same web_dir via `.` suffix
+        let web_dup = format!("{}\\.", web_dir.display());
+        let web_upper = web_dir.display().to_string().to_uppercase();
+
+        let inputs = vec![
+            "".to_string(),
+            web_dir.display().to_string(),
+            web_dup,
+            web_upper,
+            missing_dir.display().to_string(),
+            api_dir.display().to_string(),
+            not_a_dir.display().to_string(),
+            empty_dir.display().to_string(),
+        ];
+
+        let items = scan_project_dirs(&inputs);
+        // Expected: web_dir, missing_dir (err), api_dir, not_a_dir (err), empty_dir (unknown)
+        assert_eq!(items.len(), 5);
+
+        let web = items[0].scanned.as_ref().unwrap();
+        assert_eq!(web.name, "admin-web");
+        assert_eq!(web.project_type, "node");
+        assert!(items[0].error.is_none());
+
+        assert!(items[1].scanned.is_none());
+        assert!(items[1].error.as_deref().unwrap().contains("目录不存在"));
+
+        let api = items[2].scanned.as_ref().unwrap();
+        assert_eq!(api.name, "order-api");
+        assert_eq!(api.project_type, "maven");
+        assert_eq!(api.expected_port, Some(8080));
+
+        assert!(items[3].scanned.is_none());
+        assert!(items[3].error.as_deref().unwrap().contains("不是文件夹"));
+
+        let unk = items[4].scanned.as_ref().unwrap();
+        assert_eq!(unk.name, "plain-folder");
+        assert_eq!(unk.project_type, "unknown");
+        assert!(unk.command.is_empty());
     }
 }
