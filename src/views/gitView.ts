@@ -370,6 +370,41 @@ function collectFolderKeys(nodes: GitTreeNode[], out: Set<string>, prefix = ""):
   }
 }
 
+function formatCommitTimestamp(unixSec: number): string {
+  if (!Number.isFinite(unixSec) || unixSec <= 0) return "";
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function createAuthorGlyphSvg(): SVGSVGElement {
+  const svg = createSvgEl("svg", {
+    class: "git-tip-author-icon",
+    viewBox: "0 0 14 14",
+    width: 12,
+    height: 12,
+    fill: "none",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    createSvgEl("circle", {
+      cx: 7,
+      cy: 4.5,
+      r: 2.3,
+      stroke: "currentColor",
+      "stroke-width": 1.3,
+    }),
+    createSvgEl("path", {
+      d: "M2.6 11.8c.55-2 2.2-3.2 4.4-3.2s3.85 1.2 4.4 3.2",
+      stroke: "currentColor",
+      "stroke-width": 1.3,
+      "stroke-linecap": "round",
+    })
+  );
+  return svg;
+}
+
 function getProjectGitContextKey(proj: ProjectConfig | undefined): string {
   if (!proj) return "";
   return `${proj.id}\0${proj.cwd}\0${proj.extraPaths.join(";")}\0${JSON.stringify(proj.env)}`;
@@ -424,6 +459,9 @@ export class GitView {
   private drawerHashEl = byId("git-drawer-hash");
   private drawerTitleEl = byId("git-drawer-title");
   private drawerMetaEl = byId("git-drawer-meta");
+  private drawerSubbarEl = byId("git-drawer-subbar");
+  private drawerAuthorTimeEl = byId("git-drawer-author-time");
+  private drawerFileSummaryEl = byId("git-drawer-file-summary");
   private drawerActionsEl = byId("git-drawer-actions");
   private drawerCloseBtnEl = byId<HTMLButtonElement>("btn-git-drawer-close");
   private drawerListEl = byId("git-drawer-list");
@@ -450,6 +488,16 @@ export class GitView {
   private collapsedSectionsByProject = new Map<string, Set<GitSectionKind>>();
   private commitDraftByProject = new Map<string, string>();
   private amendByProject = new Map<string, boolean>();
+  private commitRowMetaByHash = new Map<
+    string,
+    { commit: GitCommitNode; isHead: boolean; isUnpushed: boolean; isMerge: boolean }
+  >();
+  private commitTooltipEl: HTMLDivElement | null = null;
+  private tooltipHoverHash: string | null = null;
+  private tooltipHoverRowEl: HTMLElement | null = null;
+  private tooltipAnchorX = 0;
+  private tooltipShowTimer: number | null = null;
+  private tooltipLastHiddenAt = 0;
 
   private reqSeq = 0;
   private commitFilesReqSeq = 0;
@@ -491,6 +539,9 @@ export class GitView {
       }
     });
     store.onTab(() => {
+      if (store.uiState.activeTab !== "workspace") {
+        this.hideCommitTooltip();
+      }
       this.syncPollingLifecycle();
       if (store.uiState.activeTab === "workspace") {
         this.scheduleRefresh(false);
@@ -795,8 +846,10 @@ export class GitView {
 
     // Event delegation on commit graph rows
     this.graphBodyEl.addEventListener("click", (ev) => {
+      this.hideCommitTooltip();
       void this.handleGraphClick(ev);
     });
+    this.bindCommitTooltip();
 
     // Commit / Diff drawer controls
     this.drawerCloseBtnEl.addEventListener("click", () => {
@@ -806,6 +859,22 @@ export class GitView {
       if (this.activeDiffTarget?.fromCommit) {
         const commit = this.activeDiffTarget.fromCommit;
         void this.openCommitDrawer(commit.hash, commit);
+      }
+    });
+    const copyDrawerCommitHash = async (): Promise<void> => {
+      if (this.drawerMode !== "commit" || !this.selectedCommitHash) return;
+      const shortHash = this.selectedCommitNode?.shortHash ?? this.selectedCommitHash.slice(0, 7);
+      if (await copyToClipboard(shortHash)) {
+        showToast({ kind: "success", title: "已复制提交哈希", message: shortHash }, 1800);
+      }
+    };
+    this.drawerHashEl.addEventListener("click", () => {
+      void copyDrawerCommitHash();
+    });
+    this.drawerHashEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        void copyDrawerCommitHash();
       }
     });
     this.drawerListEl.addEventListener("click", (ev) => {
@@ -834,7 +903,16 @@ export class GitView {
     this.selectedCommitNode = null;
     this.activeDiffTarget = null;
     this.drawerEl.classList.add("is-hidden");
+    this.drawerEl.classList.remove("has-subbar");
     this.drawerBackBtnEl.classList.add("is-hidden");
+    this.drawerSubbarEl.classList.add("is-hidden");
+    this.drawerAuthorTimeEl.textContent = "";
+    this.drawerFileSummaryEl.textContent = "";
+    this.drawerHashEl.classList.remove("is-copyable");
+    this.drawerHashEl.removeAttribute("role");
+    this.drawerHashEl.removeAttribute("tabindex");
+    this.drawerHashEl.removeAttribute("title");
+    this.drawerTitleEl.removeAttribute("title");
     this.drawerActionsEl.replaceChildren();
     this.drawerListEl.replaceChildren();
     this.syncSelectedCommitHighlight();
@@ -875,6 +953,7 @@ export class GitView {
     this.syncControlButtons();
 
     if (changed) {
+      this.hideCommitTooltip();
       this.currentSummary = null;
       this.currentSnapshot = null;
       this.lastFingerprint = null;
@@ -900,6 +979,9 @@ export class GitView {
 
   private renderSubTabChrome(): void {
     const subTab = store.uiState.consoleSubTab;
+    if (subTab !== "git") {
+      this.hideCommitTooltip();
+    }
     this.logsPaneEl.classList.toggle("is-hidden", subTab !== "logs");
     this.gitPaneEl.classList.toggle("is-hidden", subTab !== "git");
 
@@ -2425,6 +2507,8 @@ export class GitView {
   }
 
   private renderGraphPane(snapshot: GitSnapshot): void {
+    this.hideCommitTooltip();
+    this.commitRowMetaByHash.clear();
     const prevScrollTop = this.graphBodyEl.scrollTop;
     const repoStaged = snapshot.summary.repoStagedCount;
     const repoUnstagedTotal =
@@ -2641,25 +2725,22 @@ export class GitView {
       }
 
       const commit = row.commit!;
+      this.commitRowMetaByHash.set(commit.hash, {
+        commit,
+        isHead: row.isHead,
+        isUnpushed: row.isUnpushed,
+        isMerge: row.isMerge,
+      });
       const isSelected = commit.hash === this.selectedCommitHash;
       const el = createEl("div", {
         className: `git-commit-row${row.isHead ? " is-head" : ""}${row.isUnpushed ? " is-unpushed" : ""}${isSelected ? " is-selected" : ""}`,
         attrs: {
           "data-graph-action": "select-commit",
           "data-commit-hash": commit.hash,
-          title: [
-            `${commit.shortHash} · ${commit.subject}`,
-            row.isUnpushed
-              ? `状态: 本地已 git commit，尚未 git push 到 ${snapshot.summary.upstream ?? "远端"}`
-              : null,
-            `作者: ${commit.author} · ${commit.relativeTime}`,
-            "点击查看本次提交涉及的文件清单",
-          ]
-            .filter(Boolean)
-            .join("\n"),
         },
       });
 
+      const main = createEl("div", { className: "git-commit-main" });
       const content = createEl("div", { className: "git-commit-content" });
 
       if (commit.refs.length > 0 || row.isUnpushed) {
@@ -2671,7 +2752,6 @@ export class GitView {
               text: ref.kind === "tag" ? `🏷 ${ref.name}` : ref.name,
               attrs: {
                 "data-ref-kind": ref.kind,
-                title: ref.name,
               },
             })
           );
@@ -2683,7 +2763,6 @@ export class GitView {
               text: "↑ 待推送",
               attrs: {
                 "data-ref-kind": "unpushed",
-                title: `本地已 git commit，尚未 git push 到 ${snapshot.summary.upstream ?? "远端"}`,
               },
             })
           );
@@ -2699,19 +2778,6 @@ export class GitView {
       );
 
       const meta = createEl("div", { className: "git-commit-meta" });
-      if (row.isHead && this.canMutateHeadCommit(snapshot.summary)) {
-        meta.appendChild(
-          createEl("button", {
-            className: "git-undo-commit-btn",
-            text: "↶ 撤销",
-            attrs: {
-              type: "button",
-              "data-graph-action": "undo-last-commit",
-              title: "软撤销本次本地提交（改动完整保留在已暂存区，原提交说明自动回填；仅限未推送提交）",
-            },
-          })
-        );
-      }
       meta.appendChild(
         createEl("span", {
           className: "git-commit-author",
@@ -2737,8 +2803,23 @@ export class GitView {
         })
       );
 
-      el.appendChild(content);
-      el.appendChild(meta);
+      main.appendChild(content);
+      main.appendChild(meta);
+      el.appendChild(main);
+
+      if (row.isHead && this.canMutateHeadCommit(snapshot.summary)) {
+        el.appendChild(
+          createEl("button", {
+            className: "git-undo-commit-btn",
+            text: "↶ 撤销",
+            attrs: {
+              type: "button",
+              "data-graph-action": "undo-last-commit",
+              title: "软撤销本次本地提交（改动完整保留在已暂存区，原提交说明自动回填；仅限未推送提交）",
+            },
+          })
+        );
+      }
       rowsFrag.appendChild(el);
     }
 
@@ -3010,11 +3091,25 @@ export class GitView {
     this.syncSelectedCommitHighlight();
     this.syncActiveDiffFileHighlight();
 
+    const shortHash = commit?.shortHash ?? hash.slice(0, 7);
+    const subject = commit?.subject || "(无提交说明)";
+    const authorTimeText = [commit?.author, commit?.relativeTime].filter(Boolean).join(" · ");
+
     this.drawerBackBtnEl.classList.add("is-hidden");
     this.drawerActionsEl.replaceChildren();
-    this.drawerHashEl.textContent = commit?.shortHash ?? hash.slice(0, 7);
-    this.drawerTitleEl.textContent = commit?.subject ?? "";
-    this.drawerMetaEl.textContent = "加载文件清单...";
+    this.drawerHashEl.textContent = shortHash;
+    this.drawerHashEl.classList.add("is-copyable");
+    this.drawerHashEl.setAttribute("role", "button");
+    this.drawerHashEl.setAttribute("tabindex", "0");
+    this.drawerHashEl.title = `点击复制提交哈希 ${shortHash}`;
+    this.drawerTitleEl.textContent = subject;
+    this.drawerTitleEl.title = subject;
+    this.drawerMetaEl.textContent = "";
+    this.drawerAuthorTimeEl.textContent = authorTimeText;
+    this.drawerAuthorTimeEl.title = authorTimeText;
+    this.drawerFileSummaryEl.textContent = "加载文件清单...";
+    this.drawerSubbarEl.classList.remove("is-hidden");
+    this.drawerEl.classList.add("has-subbar");
     this.drawerListEl.replaceChildren(
       createEl("div", { className: "git-drawer-loading", text: "正在读取该次提交涉及的文件..." })
     );
@@ -3039,7 +3134,7 @@ export class GitView {
       ) {
         return;
       }
-      this.drawerMetaEl.textContent = "读取失败";
+      this.drawerFileSummaryEl.textContent = "读取失败";
       this.drawerListEl.replaceChildren(
         createEl("div", { className: "git-drawer-loading", text: String(err) })
       );
@@ -3047,7 +3142,7 @@ export class GitView {
   }
 
   private renderCommitDrawerFiles(res: GitCommitFilesResult): void {
-    this.drawerMetaEl.textContent = res.truncated
+    this.drawerFileSummaryEl.textContent = res.truncated
       ? `共 ${res.totalCount} 个文件（仅展示前 ${res.files.length} 个）`
       : `改动 ${res.totalCount} 个文件 · 点击文件查看 Diff`;
 
@@ -3140,6 +3235,14 @@ export class GitView {
     this.syncActiveDiffFileHighlight();
 
     this.drawerBackBtnEl.classList.toggle("is-hidden", !fromCommit);
+    this.drawerSubbarEl.classList.add("is-hidden");
+    this.drawerEl.classList.remove("has-subbar");
+    this.drawerAuthorTimeEl.textContent = "";
+    this.drawerFileSummaryEl.textContent = "";
+    this.drawerHashEl.classList.remove("is-copyable");
+    this.drawerHashEl.removeAttribute("role");
+    this.drawerHashEl.removeAttribute("tabindex");
+    this.drawerHashEl.removeAttribute("title");
     const modeLabel =
       mode === "staged"
         ? "已暂存 Diff"
@@ -3151,6 +3254,7 @@ export class GitView {
 
     this.drawerHashEl.textContent = modeLabel;
     this.drawerTitleEl.textContent = repoPath;
+    this.drawerTitleEl.title = repoPath;
     this.drawerMetaEl.textContent = "加载 Diff...";
     this.renderDiffDrawerHeaderActions(repoPath, mode);
     this.drawerListEl.replaceChildren(
@@ -3338,6 +3442,244 @@ export class GitView {
       if (!commitHash) return;
       await this.openDiffDrawer(repoPath, "commit", commitHash, this.selectedCommitNode);
     }
+  }
+
+  private ensureCommitTooltipEl(): HTMLDivElement {
+    if (!this.commitTooltipEl) {
+      const tip = createEl("div", {
+        className: "git-commit-tooltip",
+        attrs: {
+          role: "tooltip",
+          "aria-hidden": "true",
+          "data-placement": "bottom",
+        },
+      });
+      document.body.appendChild(tip);
+      this.commitTooltipEl = tip;
+    }
+    return this.commitTooltipEl;
+  }
+
+  private bindCommitTooltip(): void {
+    this.graphBodyEl.addEventListener("mousemove", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest(".git-commit-hash, .git-undo-commit-btn")) {
+        this.hideCommitTooltip();
+        return;
+      }
+
+      const rowEl = target?.closest<HTMLElement>(".git-commit-row[data-commit-hash]");
+      if (!rowEl) {
+        this.hideCommitTooltip();
+        return;
+      }
+
+      const hash = rowEl.dataset.commitHash;
+      if (!hash || !this.commitRowMetaByHash.has(hash)) {
+        this.hideCommitTooltip();
+        return;
+      }
+
+      const isAlreadyVisible = Boolean(this.commitTooltipEl?.classList.contains("is-visible"));
+      if (!isAlreadyVisible || hash !== this.tooltipHoverHash) {
+        this.tooltipAnchorX = ev.clientX;
+      }
+
+      if (hash === this.tooltipHoverHash) return;
+
+      this.clearTooltipTimer();
+      this.tooltipHoverHash = hash;
+      this.tooltipHoverRowEl = rowEl;
+
+      const isWarm = isAlreadyVisible || Date.now() - this.tooltipLastHiddenAt < 140;
+      const delayMs = isWarm ? 55 : 300;
+      this.tooltipShowTimer = window.setTimeout(() => {
+        this.tooltipShowTimer = null;
+        if (this.tooltipHoverHash === hash && this.tooltipHoverRowEl?.isConnected) {
+          this.showCommitTooltip(hash, this.tooltipHoverRowEl);
+        }
+      }, delayMs);
+    });
+
+    this.graphBodyEl.addEventListener("mouseleave", () => {
+      this.hideCommitTooltip();
+    });
+    this.graphBodyEl.addEventListener(
+      "scroll",
+      () => {
+        this.hideCommitTooltip();
+      },
+      { passive: true }
+    );
+    this.graphBodyEl.addEventListener("pointerdown", () => {
+      this.hideCommitTooltip();
+    });
+    window.addEventListener("blur", () => {
+      this.hideCommitTooltip();
+    });
+    window.addEventListener("resize", () => {
+      this.hideCommitTooltip();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        this.hideCommitTooltip();
+      }
+    });
+  }
+
+  private clearTooltipTimer(): void {
+    if (this.tooltipShowTimer !== null) {
+      window.clearTimeout(this.tooltipShowTimer);
+      this.tooltipShowTimer = null;
+    }
+  }
+
+  private hideCommitTooltip(): void {
+    this.clearTooltipTimer();
+    this.tooltipHoverHash = null;
+    this.tooltipHoverRowEl = null;
+    if (this.commitTooltipEl?.classList.contains("is-visible")) {
+      this.commitTooltipEl.classList.remove("is-visible");
+      this.commitTooltipEl.setAttribute("aria-hidden", "true");
+      this.tooltipLastHiddenAt = Date.now();
+    }
+  }
+
+  private showCommitTooltip(hash: string, rowEl: HTMLElement): void {
+    const info = this.commitRowMetaByHash.get(hash);
+    if (!info) return;
+    const { commit, isUnpushed, isMerge } = info;
+    const tipEl = this.ensureCommitTooltipEl();
+
+    const body = createEl("div", { className: "git-tip-body" });
+
+    // Top row: short hash pill + optional merge / ref badges + relative time
+    const head = createEl("div", { className: "git-tip-head" });
+    const headLeft = createEl("div", { className: "git-tip-head-left" });
+    headLeft.appendChild(
+      createEl("span", {
+        className: "git-tip-hash",
+        text: commit.shortHash,
+      })
+    );
+    if (isMerge) {
+      headLeft.appendChild(
+        createEl("span", {
+          className: "git-tip-merge",
+          text: "Merge",
+        })
+      );
+    }
+    for (const ref of commit.refs) {
+      headLeft.appendChild(
+        createEl("span", {
+          className: "git-ref-badge git-tip-ref",
+          text: ref.kind === "tag" ? `🏷 ${ref.name}` : ref.name,
+          attrs: { "data-ref-kind": ref.kind },
+        })
+      );
+    }
+    head.appendChild(headLeft);
+    if (commit.relativeTime) {
+      head.appendChild(
+        createEl("span", {
+          className: "git-tip-reltime",
+          text: commit.relativeTime,
+        })
+      );
+    }
+    body.appendChild(head);
+
+    // Full untruncated commit subject
+    body.appendChild(
+      createEl("div", {
+        className: "git-tip-subject",
+        text: commit.subject || "(无提交说明)",
+      })
+    );
+
+    // Optional unpushed status banner
+    if (isUnpushed) {
+      const upstream = this.currentSnapshot?.summary.upstream ?? "远端";
+      body.appendChild(
+        createEl("div", {
+          className: "git-tip-status is-unpushed",
+          text: `↑ 本地已提交，尚未推送到 ${upstream}`,
+        })
+      );
+    }
+
+    // Quiet footer: author + exact local timestamp | action hint
+    const footer = createEl("div", { className: "git-tip-footer" });
+    const authorLine = createEl("span", { className: "git-tip-author-line" });
+    authorLine.appendChild(createAuthorGlyphSvg());
+    authorLine.appendChild(
+      createEl("span", {
+        className: "git-tip-author",
+        text: commit.author || "unknown",
+      })
+    );
+    const exactDate = formatCommitTimestamp(commit.timestamp);
+    if (exactDate) {
+      authorLine.appendChild(createEl("span", { className: "git-tip-sep", text: "·" }));
+      authorLine.appendChild(
+        createEl("span", {
+          className: "git-tip-date",
+          text: exactDate,
+        })
+      );
+    }
+    footer.appendChild(authorLine);
+    footer.appendChild(
+      createEl("span", {
+        className: "git-tip-hint",
+        text: "点击查看改动文件",
+      })
+    );
+
+    tipEl.replaceChildren(body, footer);
+    this.positionCommitTooltip(tipEl, rowEl, this.tooltipAnchorX);
+    tipEl.classList.add("is-visible");
+    tipEl.setAttribute("aria-hidden", "false");
+  }
+
+  private positionCommitTooltip(
+    tipEl: HTMLDivElement,
+    rowEl: HTMLElement,
+    anchorClientX: number
+  ): void {
+    const margin = 12;
+    const gap = 6;
+    tipEl.style.left = "0px";
+    tipEl.style.top = "0px";
+    const rowRect = rowEl.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    const desiredLeft =
+      Number.isFinite(anchorClientX) && anchorClientX > 0
+        ? anchorClientX - 24
+        : rowRect.left + 32;
+    const maxLeft = Math.max(margin, vw - tipRect.width - margin);
+    const left = Math.min(maxLeft, Math.max(margin, desiredLeft));
+
+    const spaceBelow = vh - rowRect.bottom - gap - margin;
+    const spaceAbove = rowRect.top - gap - margin;
+    let top: number;
+    let placement: "bottom" | "top";
+
+    if (spaceBelow >= tipRect.height || spaceBelow >= spaceAbove) {
+      placement = "bottom";
+      top = Math.min(vh - tipRect.height - margin, rowRect.bottom + gap);
+    } else {
+      placement = "top";
+      top = Math.max(margin, rowRect.top - tipRect.height - gap);
+    }
+
+    tipEl.dataset.placement = placement;
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
   }
 
   private syncSelectedCommitHighlight(): void {
