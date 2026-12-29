@@ -315,7 +315,7 @@ export class TerminalView {
           return true;
         }
         if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "v") {
-          void this.pasteClipboardIntoTerminal();
+          // Let the browser fire its native `paste` event so xterm.js handles it once
           return false;
         }
         return true;
