@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ThemeId } from "../utils/theme";
 
@@ -406,6 +406,14 @@ export type TerminalStreamPayload =
   | { type: "error"; message: string };
 
 export type VaultEnvTag = "" | "dev" | "test" | "staging" | "prod";
+export type VaultExportFormat = "json" | "csv" | "txt";
+
+export interface VaultExportResult {
+  path: string;
+  format: VaultExportFormat;
+  projectCount: number;
+  entryCount: number;
+}
 
 export interface VaultEntryMeta {
   id: string;
@@ -699,6 +707,34 @@ export const api = {
 
   vaultDeleteProject: (projectId: string) =>
     invoke<number>("vault_delete_project", { projectId }),
+
+  vaultExportPlaintext: (
+    targetPath: string,
+    format: VaultExportFormat,
+    projectId: string | null
+  ) =>
+    invoke<VaultExportResult>("vault_export_plaintext", {
+      targetPath,
+      format,
+      projectId,
+    }),
+
+  pickVaultExportPath: async (
+    defaultFileName: string,
+    format: VaultExportFormat
+  ): Promise<string | null> => {
+    const filterMap: Record<VaultExportFormat, { name: string; extensions: string[] }> = {
+      json: { name: "JSON 明文文件", extensions: ["json"] },
+      csv: { name: "CSV 表格 (Excel)", extensions: ["csv"] },
+      txt: { name: "TXT 纯文本", extensions: ["txt"] },
+    };
+    const selected = await saveDialog({
+      title: "导出明文测试账号",
+      defaultPath: defaultFileName,
+      filters: [filterMap[format]],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
 
   pickDirectory: async (): Promise<string | null> => {
     const selected = await openDialog({

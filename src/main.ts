@@ -389,6 +389,7 @@ async function bootstrap(): Promise<void> {
     closeAddMenu();
     nodePill.closeMenu();
     logView.closeMoreMenu();
+    vaultDrawer.closeExportMenu();
 
     const rawSelection = window.getSelection()?.toString() ?? "";
     const selectedText = rawSelection.trim().length > 0 ? rawSelection : null;
@@ -422,12 +423,14 @@ async function bootstrap(): Promise<void> {
     closeAddMenu();
     nodePill.closeMenu();
     logView.closeMoreMenu();
+    vaultDrawer.closeExportMenu();
   });
   window.addEventListener("resize", () => {
     closeContextMenu();
     closeAddMenu();
     nodePill.closeMenu();
     logView.closeMoreMenu();
+    vaultDrawer.closeExportMenu();
   });
   document.addEventListener(
     "scroll",
@@ -497,11 +500,16 @@ async function bootstrap(): Promise<void> {
     } else if (ev.key === "Escape") {
       if (modalOpen) return;
       const hadMenuOpen =
-        contextMenuOpen || addMenuOpen || nodePill.isMenuOpen() || logView.isMoreMenuOpen();
+        contextMenuOpen ||
+        addMenuOpen ||
+        nodePill.isMenuOpen() ||
+        logView.isMoreMenuOpen() ||
+        vaultDrawer.isExportMenuOpen();
       closeContextMenu();
       closeAddMenu();
       nodePill.closeMenu();
       logView.closeMoreMenu();
+      vaultDrawer.closeExportMenu();
       if (hadMenuOpen) return;
       if (
         target instanceof HTMLInputElement &&

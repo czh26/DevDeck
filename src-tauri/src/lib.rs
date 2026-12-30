@@ -24,7 +24,9 @@ use crate::terminal::{
     TerminalHostStatus, TerminalLaunchRequest, TerminalManager, TerminalSessionInfo,
     TerminalStreamPayload,
 };
-use crate::vault::{VaultEntryMeta, VaultEntryUpsert, VaultManager};
+use crate::vault::{
+    VaultEntryMeta, VaultEntryUpsert, VaultExportFormat, VaultExportResult, VaultManager,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -676,6 +678,35 @@ async fn vault_delete_project(
         .map_err(|e| format!("清理项目密码库任务异常: {}", e))?
 }
 
+#[tauri::command]
+async fn vault_export_plaintext(
+    state: State<'_, AppState>,
+    target_path: String,
+    format: VaultExportFormat,
+    project_id: Option<String>,
+) -> Result<VaultExportResult, String> {
+    let trimmed_path = target_path.trim().to_string();
+    if trimmed_path.is_empty() {
+        return Err("导出文件路径不能为空".to_string());
+    }
+
+    let cfg = state.pm.get_config().await;
+    let known_projects: Vec<(String, String)> =
+        cfg.projects.into_iter().map(|p| (p.id, p.name)).collect();
+    let vault = Arc::clone(&state.vault);
+
+    tokio::task::spawn_blocking(move || {
+        vault.export_plaintext(
+            Path::new(&trimmed_path),
+            format,
+            project_id.as_deref(),
+            &known_projects,
+        )
+    })
+    .await
+    .map_err(|e| format!("导出密码库任务异常: {}", e))?
+}
+
 // ============================================================================
 // Main Window Creation / Async Rebuild + Logical DPI Geometry Persistence
 // ============================================================================
@@ -1023,6 +1054,7 @@ pub fn run() {
             vault_delete_entry,
             vault_reorder_entries,
             vault_delete_project,
+            vault_export_plaintext,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

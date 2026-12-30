@@ -3,6 +3,7 @@ import {
   type ProjectConfig,
   type VaultEntryMeta,
   type VaultEntryUpsert,
+  type VaultExportFormat,
 } from "../api/tauri";
 import { store } from "../store";
 import { byId, copyToClipboard, createEl, showToast } from "../utils/dom";
@@ -213,12 +214,34 @@ export function parseQuickPaste(raw: string): ParsedQuickPaste | null {
   return null;
 }
 
+export function sanitizeExportFileName(raw: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[.\-\s]+|[.\-\s]+$/g, "")
+    .slice(0, 64);
+  return cleaned || "project";
+}
+
+export function formatLocalDateStamp(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}${m}${d}`;
+}
+
 export class VaultDrawerView {
   private triggerBtn = byId<HTMLButtonElement>("btn-proj-vault");
   private badgeEl = byId("vault-btn-count");
   private scrimEl = byId("vault-drawer-scrim");
   private drawerEl = byId("vault-drawer");
   private projNameEl = byId("vault-drawer-proj");
+  private exportWrapEl = byId("vault-export-wrap");
+  private exportBtn = byId<HTMLButtonElement>("btn-vault-export");
+  private exportMenuEl = byId("vault-export-menu");
+  private exportProjLabelEl = byId("vault-export-proj-label");
+  private exportAllLabelEl = byId("vault-export-all-label");
   private addBtn = byId<HTMLButtonElement>("btn-vault-add");
   private closeBtn = byId<HTMLButtonElement>("btn-vault-close");
   private searchInput = byId<HTMLInputElement>("vault-search-input");
@@ -229,6 +252,7 @@ export class VaultDrawerView {
 
   private callbacks: VaultDrawerCallbacks;
   private open = false;
+  private exportMenuOpen = false;
   private countsByProject = new Map<string, number>();
   private entries: VaultEntryMeta[] = [];
   private loadedProjectId: string | null = null;
@@ -249,6 +273,7 @@ export class VaultDrawerView {
     this.bindEvents();
 
     store.onSelection(() => {
+      this.closeExportMenu();
       this.hiddenPasswordIds.clear();
       this.editingId = null;
       this.syncHeaderBadge();
@@ -301,8 +326,41 @@ export class VaultDrawerView {
       this.close();
     });
 
+    this.exportBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!this.exportMenuOpen) {
+        this.syncExportMenuState();
+      }
+      this.setExportMenuOpen(!this.exportMenuOpen);
+    });
+
+    this.exportMenuEl.addEventListener("click", (ev) => {
+      const item = (ev.target as HTMLElement | null)?.closest<HTMLButtonElement>(
+        "[data-vault-export]"
+      );
+      if (!item || item.disabled) return;
+      const spec = item.dataset.vaultExport ?? "";
+      const [scopeRaw, formatRaw] = spec.split(":");
+      this.closeExportMenu();
+      if (
+        (scopeRaw === "project" || scopeRaw === "all") &&
+        (formatRaw === "json" || formatRaw === "csv" || formatRaw === "txt")
+      ) {
+        void this.handleExport(scopeRaw, formatRaw);
+      }
+    });
+
+    document.addEventListener("mousedown", (ev) => {
+      if (!this.exportMenuOpen) return;
+      const target = ev.target as Node | null;
+      if (target && !this.exportWrapEl.contains(target)) {
+        this.closeExportMenu();
+      }
+    });
+
     this.addBtn.addEventListener("click", () => {
       if (!store.getActiveProject()) return;
+      this.closeExportMenu();
       this.editingId = "__new__";
       this.renderList();
       const firstInput = this.listEl.querySelector<HTMLInputElement>("input[name='role']");
@@ -334,6 +392,86 @@ export class VaultDrawerView {
     return this.open;
   }
 
+  isExportMenuOpen(): boolean {
+    return this.exportMenuOpen;
+  }
+
+  closeExportMenu(): void {
+    this.setExportMenuOpen(false);
+  }
+
+  private setExportMenuOpen(open: boolean): void {
+    if (this.exportMenuOpen === open) return;
+    this.exportMenuOpen = open;
+    this.exportMenuEl.classList.toggle("is-hidden", !open);
+    this.exportBtn.classList.toggle("is-active", open);
+    this.exportBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  private syncExportMenuState(): void {
+    const currentCount = this.entries.length;
+    let totalCount = 0;
+    for (const c of this.countsByProject.values()) {
+      totalCount += c;
+    }
+
+    this.exportProjLabelEl.textContent = `导出当前项目 (${currentCount} 条)`;
+    this.exportAllLabelEl.textContent = `导出全部项目 (共 ${totalCount} 条)`;
+
+    this.exportMenuEl
+      .querySelectorAll<HTMLButtonElement>('[data-vault-export^="project:"]')
+      .forEach((btn) => {
+        btn.disabled = currentCount === 0;
+      });
+    this.exportMenuEl
+      .querySelectorAll<HTMLButtonElement>('[data-vault-export^="all:"]')
+      .forEach((btn) => {
+        btn.disabled = totalCount === 0;
+      });
+  }
+
+  private async handleExport(
+    scope: "project" | "all",
+    format: VaultExportFormat
+  ): Promise<void> {
+    if (this.busy) return;
+    const project = store.getActiveProject();
+    if (scope === "project" && !project) return;
+
+    const dateStamp = formatLocalDateStamp();
+    const defaultFileName =
+      scope === "project"
+        ? `${sanitizeExportFileName(project!.name)}-accounts-${dateStamp}.${format}`
+        : `devdeck-all-accounts-${dateStamp}.${format}`;
+
+    this.busy = true;
+    try {
+      const targetPath = await api.pickVaultExportPath(defaultFileName, format);
+      if (!targetPath) return;
+
+      const res = await api.vaultExportPlaintext(
+        targetPath,
+        format,
+        scope === "project" ? project!.id : null
+      );
+      showToast(
+        {
+          kind: "success",
+          title:
+            scope === "all"
+              ? `已明文导出 ${res.projectCount} 个项目共 ${res.entryCount} 条账号`
+              : `已明文导出 ${res.entryCount} 条测试账号`,
+          message: `${res.path} · 含明文密码请妥善保管`,
+        },
+        3200
+      );
+    } catch (err) {
+      showToast({ kind: "error", title: "导出测试账号失败", message: String(err) });
+    } finally {
+      this.busy = false;
+    }
+  }
+
   toggle(): void {
     if (this.open) {
       this.close();
@@ -359,6 +497,7 @@ export class VaultDrawerView {
   close(): void {
     if (!this.open) return;
     this.open = false;
+    this.closeExportMenu();
     this.editingId = null;
     this.hiddenPasswordIds.clear();
     this.scrimEl.classList.add("is-hidden");

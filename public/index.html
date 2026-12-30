@@ -1190,6 +1190,103 @@
                   </div>
                 </div>
                 <div class="vault-drawer-head-actions">
+                  <div class="vault-export-wrap" id="vault-export-wrap">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      id="btn-vault-export"
+                      title="导出明文测试账号"
+                      aria-label="导出明文测试账号"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
+                    >
+                      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true">
+                        <path
+                          d="M8 10.5V2.8M5.2 5.6L8 2.8l2.8 2.8"
+                          stroke="currentColor"
+                          stroke-width="1.45"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                        <path
+                          d="M2.8 9.8v2.2a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4V9.8"
+                          stroke="currentColor"
+                          stroke-width="1.45"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </button>
+                    <div
+                      class="popover-menu vault-export-menu is-hidden"
+                      id="vault-export-menu"
+                      role="menu"
+                    >
+                      <div class="vault-export-section-title" id="vault-export-proj-label">
+                        导出当前项目
+                      </div>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="project:json"
+                      >
+                        <span>JSON (.json)</span>
+                        <span class="vault-export-item-meta">结构化明文</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="project:csv"
+                      >
+                        <span>CSV (.csv)</span>
+                        <span class="vault-export-item-meta">Excel 表格</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="project:txt"
+                      >
+                        <span>TXT (.txt)</span>
+                        <span class="vault-export-item-meta">易读文本</span>
+                      </button>
+                      <div class="popover-menu-sep"></div>
+                      <div class="vault-export-section-title" id="vault-export-all-label">
+                        导出全部项目
+                      </div>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="all:json"
+                      >
+                        <span>JSON (.json)</span>
+                        <span class="vault-export-item-meta">结构化明文</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="all:csv"
+                      >
+                        <span>CSV (.csv)</span>
+                        <span class="vault-export-item-meta">Excel 表格</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="popover-menu-item vault-export-item"
+                        role="menuitem"
+                        data-vault-export="all:txt"
+                      >
+                        <span>TXT (.txt)</span>
+                        <span class="vault-export-item-meta">易读文本</span>
+                      </button>
+                      <div class="popover-menu-sep"></div>
+                      <div class="vault-export-warn-foot">明文含密码，导出后请妥善保管</div>
+                    </div>
+                  </div>
                   <button type="button" class="btn btn-primary btn-sm" id="btn-vault-add">
                     + 新增
                   </button>

@@ -244,6 +244,15 @@ html.is-sidebar-collapsed .sidebar {
   background: var(--bg-hover);
 }
 
+.popover-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.popover-menu-item:disabled:hover {
+  background: transparent;
+}
+
 /* Primary View Segmented Control (工作台 | 端口 N — Scheme A: Mist Specular Pill) */
 .sidebar-segmented {
   padding: 8px 16px 12px;
@@ -6103,6 +6112,41 @@ body.git-resizing * {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.vault-export-wrap {
+  position: relative;
+}
+
+.vault-export-menu {
+  min-width: 204px;
+}
+
+.vault-export-section-title {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.vault-export-item {
+  justify-content: space-between;
+}
+
+.vault-export-item-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.vault-export-warn-foot {
+  padding: 3px 10px 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--signal-warn);
+  user-select: none;
 }
 
 .vault-drawer-toolbar {
