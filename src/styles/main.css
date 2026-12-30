@@ -2377,9 +2377,10 @@ html.is-sidebar-collapsed .collapsed-chrome {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  max-width: 420px;
+  max-width: 100%;
   min-width: 56px;
-  flex-shrink: 1;
+  flex: 0 1 auto;
+  overflow: hidden;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
@@ -2405,6 +2406,9 @@ html.is-sidebar-collapsed .collapsed-chrome {
 
 .git-pill-branch {
   color: var(--text-primary);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4889,6 +4893,7 @@ body.git-resizing * {
   font-weight: 500;
   cursor: pointer;
   max-width: 300px;
+  overflow: hidden;
   white-space: nowrap;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
@@ -4929,6 +4934,7 @@ body.git-resizing * {
 }
 
 .node-pill-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -6482,9 +6488,16 @@ body.git-resizing * {
 }
 
 /* ==========================================================================
-   Header Hysteresis Responsive Rules (16px deadband via ResizeObserver)
+   Header Content-Aware Hysteresis Responsive Rules (16px deadband)
    Buttons ALWAYS stay full size; padding, gap & layout geometry NEVER shift!
+   Compaction order: shift-compact -> node-compact -> actions-overflow
+                  -> git-chips-compact -> shift-minimal
    ========================================================================== */
+
+/* Tier 1: Shorten port-shift prefix ("⚠ 端口偏移 5173 → 1420" -> "⚠ 5173 → 1420") */
+.console-header-host[data-shift-compact="true"] .shift-badge-prefix {
+  display: none;
+}
 
 /* Tier 2: Abbreviate Node to major (v20) in-place, zero position shift */
 .console-header-host[data-node-compact="true"] .node-pill-source,
@@ -6496,10 +6509,6 @@ body.git-resizing * {
   display: inline;
 }
 
-.console-header-host[data-node-compact="true"] .git-branch-pill {
-  max-width: 180px;
-}
-
 /* Tier 3: Fold low-freq IDE/Dir/Config into full-size "··· 更多" button */
 .console-header-host[data-actions-overflow="true"] .header-overflow-item {
   display: none;
@@ -6509,21 +6518,16 @@ body.git-resizing * {
   display: inline-flex;
 }
 
-/* Extra tight: shorten port-shift prefix only */
-.console-header-host[data-shift-compact="true"] .git-branch-pill {
-  max-width: 130px;
-}
-
-.console-header-host[data-shift-compact="true"] .shift-badge-prefix {
+/* Tier 4: Hide verbose git status chips inside branch pill so branch name stays readable
+   (exact count remains visible on the "Git 状态" subtab badge right below & in tooltip) */
+.console-header-host[data-git-chips-compact="true"] .git-pill-chip {
   display: none;
 }
 
-/* Minimum window safety (fixed 272px sidebar): compact port-shift to "⚠ :5174" */
-.console-header-host[data-shift-minimal="true"] .git-branch-pill {
-  max-width: 96px;
-}
-
-.console-header-host[data-shift-minimal="true"] .shift-badge-from {
+/* Tier 5: Minimum window safety (fixed 272px sidebar) — compact port-shift to "⚠ :1420"
+   and hide repo-state tag inside branch pill so branch name stays readable */
+.console-header-host[data-shift-minimal="true"] .shift-badge-from,
+.console-header-host[data-shift-minimal="true"] .git-pill-state {
   display: none;
 }
 

@@ -7,6 +7,14 @@ import {
 } from "../api/tauri";
 import { store } from "../store";
 import { renderAnsiToFragment, stripAnsiText } from "../utils/ansi";
+import {
+  flagsForHeaderTier,
+  HEADER_MAX_TIER,
+  HEADER_PROTECTED_BRANCH_PX,
+  normalizeTierThresholds,
+  resolveHeaderTier,
+  type HeaderCompactFlags,
+} from "../utils/headerLayout";
 import { normalizeExternalUrl } from "../utils/url";
 import {
   byId,
@@ -33,11 +41,16 @@ export class LogView {
   private emptyEl = byId("console-empty");
   private activeEl = byId("console-active");
   private headerHostEl = byId("console-header-host");
+  private headerEl = this.headerHostEl.querySelector<HTMLElement>(".console-header");
+  private collapsedChromeEl = this.headerHostEl.querySelector<HTMLElement>(".collapsed-chrome");
+  private badgesEl = this.headerHostEl.querySelector<HTMLElement>(".console-badges");
+  private headerRightEl = this.headerHostEl.querySelector<HTMLElement>(".console-header-right");
   private nameEl = byId("detail-name");
   private statusPillEl = byId("detail-status-pill");
   private statusIconEl = byId("detail-status-icon");
   private statusTextEl = byId("detail-status-text");
   private uptimeEl = byId("detail-uptime");
+  private gitPillEl = byId("detail-git-pill");
   private shiftBadgeEl = byId("detail-shift-badge");
   private cwdEl = byId("detail-cwd");
   private buildProgressBarEl = byId("build-progress-bar");
@@ -61,10 +74,13 @@ export class LogView {
   private moreMenuEl = byId("header-more-menu");
   private moreMenuOpen = false;
   private headerResizeObserver: ResizeObserver | null = null;
-  private headerNodeCompact = false;
+  private headerBadgesObserver: MutationObserver | null = null;
+  private headerTier = 0;
   private headerActionsOverflow = false;
-  private headerShiftCompact = false;
-  private headerShiftMinimal = false;
+  private headerTierThresholds: number[] = [0, 0, 0, 0, 0, 0];
+  private headerThresholdsDirty = true;
+  private headerMeasureQueued = false;
+  private headerResetTierOnNextMeasure = false;
 
   private logInlineControlsEl = byId("log-inline-controls");
   private viewportEl = byId("log-viewport");
@@ -108,7 +124,9 @@ export class LogView {
     store.onSelection(() => {
       this.closeMoreMenu();
       this.clearReadyHideTimer();
+      this.headerResetTierOnNextMeasure = true;
       this.scheduleHeaderRender();
+      this.scheduleHeaderThresholdsSync();
       void this.syncSubscriptionForTab();
     });
     store.onConfig(() => {
@@ -121,7 +139,13 @@ export class LogView {
       this.scheduleHeaderRender();
     });
     store.onTab(() => {
+      if (store.uiState.activeTab === "workspace") {
+        this.scheduleHeaderThresholdsSync();
+      }
       void this.syncSubscriptionForTab();
+    });
+    store.onSidebarCollapsed(() => {
+      this.scheduleHeaderThresholdsSync();
     });
     store.onSubTab(() => {
       this.syncInlineControlsVisibility();
@@ -137,46 +161,186 @@ export class LogView {
   }
 
   private initHeaderResponsiveObserver(): void {
-    const apply = (width: number) => {
-      if (!Number.isFinite(width) || width <= 0) return;
-
-      // 16px hysteresis bands prevent any flicker/twitching around thresholds or fractional DPI
-      const nextNodeCompact = this.headerNodeCompact ? width < 888 : width < 872;
-      const nextActionsOverflow = this.headerActionsOverflow ? width < 852 : width < 836;
-      const nextShiftCompact = this.headerShiftCompact ? width < 758 : width < 742;
-      const nextShiftMinimal = this.headerShiftMinimal ? width < 698 : width < 682;
-
-      if (nextNodeCompact !== this.headerNodeCompact) {
-        this.headerNodeCompact = nextNodeCompact;
-        this.headerHostEl.dataset.nodeCompact = nextNodeCompact ? "true" : "false";
-      }
-      if (nextActionsOverflow !== this.headerActionsOverflow) {
-        this.headerActionsOverflow = nextActionsOverflow;
-        this.headerHostEl.dataset.actionsOverflow = nextActionsOverflow ? "true" : "false";
-        if (!nextActionsOverflow) {
-          this.closeMoreMenu();
-        }
-      }
-      if (nextShiftCompact !== this.headerShiftCompact) {
-        this.headerShiftCompact = nextShiftCompact;
-        this.headerHostEl.dataset.shiftCompact = nextShiftCompact ? "true" : "false";
-      }
-      if (nextShiftMinimal !== this.headerShiftMinimal) {
-        this.headerShiftMinimal = nextShiftMinimal;
-        this.headerHostEl.dataset.shiftMinimal = nextShiftMinimal ? "true" : "false";
-      }
-    };
+    this.writeHeaderTierAttributes(this.headerTier);
 
     if (typeof ResizeObserver !== "undefined") {
       this.headerResizeObserver = new ResizeObserver((entries) => {
         const entry = entries[entries.length - 1];
-        if (entry) {
-          apply(entry.contentRect.width);
+        if (!entry) return;
+        const width = entry.contentRect.width;
+        if (!Number.isFinite(width) || width <= 0) return;
+        if (this.headerThresholdsDirty) {
+          this.recomputeHeaderThresholdsAndApply(width);
+        } else {
+          this.applyHeaderTierForWidth(width);
         }
       });
       this.headerResizeObserver.observe(this.headerHostEl);
     }
-    apply(this.headerHostEl.clientWidth);
+
+    if (typeof MutationObserver !== "undefined" && this.badgesEl) {
+      this.headerBadgesObserver = new MutationObserver(() => {
+        this.scheduleHeaderThresholdsSync();
+      });
+      this.headerBadgesObserver.observe(this.badgesEl, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+    }
+
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        this.scheduleHeaderThresholdsSync();
+      });
+    }
+
+    this.scheduleHeaderThresholdsSync();
+  }
+
+  private scheduleHeaderThresholdsSync(): void {
+    this.headerThresholdsDirty = true;
+    if (this.headerMeasureQueued) return;
+    this.headerMeasureQueued = true;
+    queueMicrotask(() => {
+      this.headerMeasureQueued = false;
+      if (!this.headerThresholdsDirty) return;
+      const width = this.headerHostEl.clientWidth;
+      if (!Number.isFinite(width) || width <= 0) return;
+      this.recomputeHeaderThresholdsAndApply(width);
+    });
+  }
+
+  private writeHeaderTierAttributes(tier: number): HeaderCompactFlags {
+    const flags = flagsForHeaderTier(tier);
+    this.headerHostEl.dataset.shiftCompact = flags.shiftCompact ? "true" : "false";
+    this.headerHostEl.dataset.nodeCompact = flags.nodeCompact ? "true" : "false";
+    this.headerHostEl.dataset.actionsOverflow = flags.actionsOverflow ? "true" : "false";
+    this.headerHostEl.dataset.gitChipsCompact = flags.gitChipsCompact ? "true" : "false";
+    this.headerHostEl.dataset.shiftMinimal = flags.shiftMinimal ? "true" : "false";
+    return flags;
+  }
+
+  private commitHeaderTier(tier: number): void {
+    const wasOverflow = this.headerActionsOverflow;
+    this.headerTier = tier;
+    const flags = this.writeHeaderTierAttributes(tier);
+    this.headerActionsOverflow = flags.actionsOverflow;
+    if (wasOverflow && !flags.actionsOverflow) {
+      this.closeMoreMenu();
+    }
+  }
+
+  private applyHeaderTierForWidth(width: number): void {
+    const nextTier = resolveHeaderTier(width, this.headerTier, this.headerTierThresholds);
+    if (nextTier !== this.headerTier) {
+      this.commitHeaderTier(nextTier);
+    }
+  }
+
+  private recomputeHeaderThresholdsAndApply(width: number): void {
+    if (this.moreMenuOpen) {
+      this.headerThresholdsDirty = true;
+      return;
+    }
+    if (!this.headerEl || !this.badgesEl || !this.headerRightEl) return;
+
+    const rawThresholds: number[] = [];
+    for (let tier = 0; tier <= HEADER_MAX_TIER; tier += 1) {
+      this.writeHeaderTierAttributes(tier);
+      rawThresholds.push(this.measureCurrentHeaderRequiredWidth());
+    }
+
+    this.headerTierThresholds = normalizeTierThresholds(rawThresholds);
+    this.headerThresholdsDirty = false;
+
+    const baseTier = this.headerResetTierOnNextMeasure ? 0 : this.headerTier;
+    this.headerResetTierOnNextMeasure = false;
+    const nextTier = resolveHeaderTier(width, baseTier, this.headerTierThresholds);
+    this.commitHeaderTier(nextTier);
+  }
+
+  private measureCurrentHeaderRequiredWidth(): number {
+    if (!this.headerEl || !this.badgesEl || !this.headerRightEl) return 0;
+
+    const headerStyle = window.getComputedStyle(this.headerEl);
+    const headerPadX =
+      (parseFloat(headerStyle.paddingLeft) || 0) +
+      (parseFloat(headerStyle.paddingRight) || 0);
+    const headerGap = parseFloat(headerStyle.columnGap) || parseFloat(headerStyle.gap) || 12;
+
+    let collapsedChromeWidth = 0;
+    if (this.collapsedChromeEl) {
+      const chromeRect = this.collapsedChromeEl.getBoundingClientRect();
+      if (chromeRect.width > 0) {
+        const chromeStyle = window.getComputedStyle(this.collapsedChromeEl);
+        collapsedChromeWidth = chromeRect.width + (parseFloat(chromeStyle.marginRight) || 0);
+      }
+    }
+
+    const rightWidth = this.headerRightEl.getBoundingClientRect().width;
+    const badgesStyle = window.getComputedStyle(this.badgesEl);
+    const badgesGap = parseFloat(badgesStyle.columnGap) || parseFloat(badgesStyle.gap) || 8;
+
+    let visibleBadges = 0;
+    let badgesWidth = 0;
+    for (const child of Array.from(this.badgesEl.children)) {
+      const el = child as HTMLElement;
+      if (el.classList.contains("is-hidden")) continue;
+      const w =
+        el === this.gitPillEl
+          ? this.measureGitPillRequiredWidth()
+          : el.getBoundingClientRect().width;
+      if (w <= 0) continue;
+      visibleBadges += 1;
+      badgesWidth += w;
+    }
+    if (visibleBadges > 1) {
+      badgesWidth += (visibleBadges - 1) * badgesGap;
+    }
+
+    // +4px safety buffer for fractional Windows DPI rounding (125% / 150%)
+    return headerPadX + headerGap + collapsedChromeWidth + rightWidth + badgesWidth + 4;
+  }
+
+  private measureGitPillRequiredWidth(): number {
+    const pill = this.gitPillEl;
+    if (pill.classList.contains("is-hidden")) return 0;
+
+    const pillStyle = window.getComputedStyle(pill);
+    const padBorderX =
+      (parseFloat(pillStyle.paddingLeft) || 0) +
+      (parseFloat(pillStyle.paddingRight) || 0) +
+      (parseFloat(pillStyle.borderLeftWidth) || 0) +
+      (parseFloat(pillStyle.borderRightWidth) || 0);
+    const gap = parseFloat(pillStyle.columnGap) || parseFloat(pillStyle.gap) || 5;
+    const minPillWidth = parseFloat(pillStyle.minWidth) || 0;
+
+    let visibleParts = 0;
+    let innerWidth = 0;
+
+    for (const child of Array.from(pill.children)) {
+      const el = child as HTMLElement;
+      if (el.classList.contains("git-pill-branch")) {
+        // scrollWidth preserves the full un-truncated branch text width even while flex-shrunk.
+        const fullBranchWidth = Math.max(el.scrollWidth, el.getBoundingClientRect().width);
+        if (fullBranchWidth > 0) {
+          visibleParts += 1;
+          innerWidth += Math.min(fullBranchWidth + 1, HEADER_PROTECTED_BRANCH_PX);
+        }
+        continue;
+      }
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) {
+        visibleParts += 1;
+        innerWidth += w;
+      }
+    }
+
+    if (visibleParts === 0) return 0;
+    const gaps = visibleParts > 1 ? (visibleParts - 1) * gap : 0;
+    return Math.max(minPillWidth, padBorderX + innerWidth + gaps);
   }
 
   private syncInlineControlsVisibility(): void {
@@ -448,6 +612,9 @@ export class LogView {
     this.moreMenuEl.classList.toggle("is-hidden", !open);
     this.moreBtn.classList.toggle("is-active", open);
     this.moreBtn.setAttribute("aria-expanded", String(open));
+    if (!open && this.headerThresholdsDirty) {
+      this.scheduleHeaderThresholdsSync();
+    }
   }
 
   private setCtrlPressed(pressed: boolean): void {
@@ -523,7 +690,11 @@ export class LogView {
       next = `退出码 ${st.lastExitCode}`;
     }
     if (this.uptimeEl.textContent !== next) {
+      const prevLen = this.uptimeEl.textContent?.length ?? 0;
       this.uptimeEl.textContent = next;
+      if (prevLen !== next.length) {
+        this.scheduleHeaderThresholdsSync();
+      }
     }
   }
 
@@ -694,6 +865,7 @@ export class LogView {
     this.renderBuildProgress(project, state);
     this.renderConflictBar(project, state);
     this.syncLogEmptyGuide();
+    this.scheduleHeaderThresholdsSync();
   }
 
   private syncLogEmptyGuide(): void {

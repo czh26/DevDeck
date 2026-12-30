@@ -1525,7 +1525,7 @@ export class GitView {
       const short = summary.headOid ? summary.headOid.slice(0, 7) : "detached";
       return `游离 @ ${short}`;
     }
-    return summary.head ?? "HEAD";
+    return summary.head?.trim() || "HEAD";
   }
 
   private renderHeaderGitPill(summary: GitSummary | null): void {
@@ -1641,6 +1641,7 @@ export class GitView {
 
     this.gitPillEl.title = [
       `分支: ${branchText}`,
+      summary.repoState ? `状态: ${REPO_STATE_LABELS[summary.repoState] ?? summary.repoState}` : null,
       summary.upstream ? `上游: ${summary.upstream}` : null,
       statusDescParts.length > 0 ? statusDescParts.join(" · ") : "工作区干净",
       syncDescParts.length > 0 ? syncDescParts.join(" · ") : null,
